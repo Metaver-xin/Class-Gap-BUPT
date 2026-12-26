@@ -1,0 +1,608 @@
+package com.classgap.bupt.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.classgap.bupt.AppUiState
+import com.classgap.bupt.BuildConfig
+import com.classgap.bupt.data.CampusDayData
+
+private enum class ProfileDialog { LOGOUT, CLEAR_ALL }
+
+@Composable
+fun ProfileScreen(
+    state: AppUiState,
+    data: CampusDayData?,
+    onClearCache: () -> Unit,
+    onLogout: () -> Unit,
+    onClearAll: () -> Unit,
+) {
+    var dialog by remember { mutableStateOf<ProfileDialog?>(null) }
+
+    val favoriteCount = remember(state.favorites, state.campus.id) {
+        state.favorites.count { it.startsWith("${state.campus.id}|") }
+    }
+    val roomCount = data?.rooms?.size ?: 0
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Paper),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(CobaltDeep, Cobalt))),
+        ) {
+            HeaderRadar(modifier = Modifier.matchParentSize())
+            Column(
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 18.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BrandMark(boxSize = 30.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "我的",
+                            color = White,
+                            fontSize = 22.sp,
+                            lineHeight = 26.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Text(
+                            text = "账号、隐私与课隙",
+                            color = White.copy(alpha = 0.72f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        color = Sun,
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            color = Ink,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = White.copy(alpha = 0.13f),
+                    shape = RoundedCornerShape(22.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(White.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Person,
+                                contentDescription = null,
+                                tint = White,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "已登录 · 北邮移动教务",
+                                color = White.copy(alpha = 0.72f),
+                                fontSize = 11.5.sp,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = maskAccount(state.login.userNo),
+                                color = White,
+                                fontSize = 20.sp,
+                                lineHeight = 24.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp,
+                            )
+                        }
+                        Surface(
+                            color = White.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(50),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Dot(Sun, 5.dp)
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "已连接",
+                                    color = White,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "stats") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    StatCard(
+                        modifier = Modifier.weight(1f),
+                        value = favoriteCount.toString(),
+                        unit = "间",
+                        label = "${state.campus.shortName}收藏",
+                        icon = Icons.Filled.Favorite,
+                        iconTint = Coral,
+                        iconBackground = CoralSoft,
+                    )
+                    StatCard(
+                        modifier = Modifier.weight(1f),
+                        value = roomCount.toString(),
+                        unit = "间",
+                        label = "${state.campus.shortName}今日空教室",
+                        icon = Icons.Filled.Home,
+                        iconTint = Cobalt,
+                        iconBackground = CobaltSoft,
+                    )
+                }
+            }
+
+            item(key = "privacy") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(26.dp),
+                    color = White,
+                    border = BorderStroke(1.dp, Line.copy(alpha = 0.75f)),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "数据与隐私",
+                            color = Ink,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        InfoRow(
+                            icon = Icons.Filled.Info,
+                            title = "数据来源",
+                            body = "北邮移动教务（jwglweixin.bupt.edu.cn）官方接口，与桌面教务使用同一套学号密码。",
+                        )
+                        ThinDivider()
+                        InfoRow(
+                            icon = Icons.Filled.DateRange,
+                            title = "仅支持当天",
+                            body = "空教室为今日实时数据，不支持查询未来日期；跨天后缓存自动失效。",
+                        )
+                        ThinDivider()
+                        InfoRow(
+                            icon = Icons.Filled.Lock,
+                            title = "本机加密保存",
+                            body = if (state.rememberedLogin) {
+                                "账号密码已用 Android 系统密钥库内的 AES-256-GCM 密钥加密，密钥不可导出。"
+                            } else {
+                                "本次登录未保存密码，退出或关闭 App 后需要重新登录。"
+                            },
+                        )
+                        ThinDivider()
+                        InfoRow(
+                            icon = Icons.Filled.Info,
+                            title = "无第三方服务器",
+                            body = "没有广告或统计 SDK，账号密码只发送给北邮官方教务接口。",
+                        )
+                    }
+                }
+            }
+
+            item(key = "actions") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(26.dp),
+                    color = White,
+                    border = BorderStroke(1.dp, Line.copy(alpha = 0.75f)),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "本地数据",
+                            color = Ink,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        ProfileActionRow(
+                            title = "清除空教室缓存",
+                            subtitle = "保留账号、收藏与当前登录状态",
+                            actionLabel = "清除",
+                            actionColor = Cobalt,
+                            onClick = onClearCache,
+                        )
+                        ThinDivider()
+                        ProfileActionRow(
+                            title = "退出登录",
+                            subtitle = "清除加密保存的账号密码与今日缓存",
+                            actionLabel = "退出",
+                            actionColor = CoralDeep,
+                            onClick = { dialog = ProfileDialog.LOGOUT },
+                        )
+                        ThinDivider()
+                        ProfileActionRow(
+                            title = "清除全部本地数据",
+                            subtitle = "同时移除收藏、校区偏好与登录信息",
+                            actionLabel = "清除",
+                            actionColor = ErrorRed,
+                            onClick = { dialog = ProfileDialog.CLEAR_ALL },
+                        )
+                    }
+                }
+            }
+
+            item(key = "about") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(26.dp),
+                    color = White,
+                    border = BorderStroke(1.dp, Line.copy(alpha = 0.75f)),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            BrandMark(
+                                boxSize = 38.dp,
+                                background = Cobalt,
+                                foreground = White,
+                                accent = Sun,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "课隙 · 北邮空教室",
+                                    color = Ink,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "版本 ${BuildConfig.VERSION_NAME} · 原生 Android",
+                                    color = InkSoft,
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "非官方学生工具，与北京邮电大学官方无关。空教室数据以教务系统及现场为准。",
+                            color = InkSoft,
+                            fontSize = 11.5.sp,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                }
+            }
+
+            item(key = "footer") {
+                Text(
+                    text = "在西土城和沙河，把课间留给下一间好教室。",
+                    color = InkMuted,
+                    fontSize = 11.sp,
+                    lineHeight = 17.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 4.dp),
+                )
+            }
+        }
+    }
+
+    when (dialog) {
+        ProfileDialog.LOGOUT -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            containerColor = White,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = "退出登录？",
+                    color = Ink,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            },
+            text = {
+                Text(
+                    text = "将清除加密保存的账号密码和今日缓存；收藏的教室会保留。",
+                    color = InkSoft,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        dialog = null
+                        onLogout()
+                    },
+                ) {
+                    Text(text = "退出登录", color = CoralDeep, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { dialog = null }) {
+                    Text(text = "取消", color = InkSoft)
+                }
+            },
+        )
+
+        ProfileDialog.CLEAR_ALL -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            containerColor = White,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = "清除全部本地数据？",
+                    color = Ink,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            },
+            text = {
+                Text(
+                    text = "将移除登录信息、收藏、校区偏好和空教室缓存，操作不可撤销。",
+                    color = InkSoft,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        dialog = null
+                        onClearAll()
+                    },
+                ) {
+                    Text(text = "清除并退出", color = ErrorRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { dialog = null }) {
+                    Text(text = "取消", color = InkSoft)
+                }
+            },
+        )
+
+        null -> Unit
+    }
+}
+
+@Composable
+private fun StatCard(
+    modifier: Modifier,
+    value: String,
+    unit: String,
+    label: String,
+    icon: ImageVector,
+    iconTint: Color,
+    iconBackground: Color,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(22.dp),
+        color = White,
+        border = BorderStroke(1.dp, Line.copy(alpha = 0.75f)),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Text(
+                        text = value,
+                        color = Ink,
+                        fontSize = 28.sp,
+                        lineHeight = 30.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                                            )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = unit,
+                        color = InkSoft,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(iconBackground),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = label,
+                color = InkSoft,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(
+    icon: ImageVector,
+    title: String,
+    body: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(CobaltSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Cobalt,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = Ink,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = body,
+                color = InkSoft,
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileActionRow(
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    actionColor: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = Ink,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = InkSoft,
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = actionLabel,
+            color = actionColor,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun ThinDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(Line.copy(alpha = 0.72f)),
+    )
+}
+
+private fun maskAccount(value: String): String {
+    val id = value.trim()
+    if (id.isEmpty()) return "已登录账号"
+    return when {
+        id.length >= 8 -> "${id.take(4)} **** ${id.takeLast(2)}"
+        id.length > 2 -> "${id.first()}***${id.last()}"
+        else -> id
+    }
+}

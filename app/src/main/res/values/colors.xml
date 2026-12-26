@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_bg">#165DFF</color>
+    <color name="paper">#F5F2EA</color>
+    <color name="cobalt">#165DFF</color>
+    <color name="cobalt_deep">#0B3BC4</color>
+    <color name="ink">#111827</color>
+</resources>
