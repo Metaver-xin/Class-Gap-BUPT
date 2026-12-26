@@ -54,8 +54,33 @@ class SecureCredentialsStore(context: Context) {
     }
 
     @Synchronized
+    fun saveCloudCookies(rawJson: String): Boolean {
+        return try {
+            prefs.edit().putString(KEY_CLOUD_COOKIES, encrypt(rawJson)).commit()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Synchronized
+    fun loadCloudCookies(): String? {
+        val encrypted = prefs.getString(KEY_CLOUD_COOKIES, null) ?: return null
+        val value = decrypt(encrypted)
+        if (value.isNullOrBlank()) {
+            prefs.edit().remove(KEY_CLOUD_COOKIES).commit()
+            return null
+        }
+        return value
+    }
+
+    @Synchronized
+    fun clearCloudCookies() {
+        prefs.edit().remove(KEY_CLOUD_COOKIES).commit()
+    }
+
+    @Synchronized
     fun clear() {
-        prefs.edit().remove(KEY_USER).remove(KEY_PASSWORD).commit()
+        prefs.edit().remove(KEY_USER).remove(KEY_PASSWORD).remove(KEY_CLOUD_COOKIES).commit()
     }
 
     private fun encrypt(plain: String): String {
@@ -104,6 +129,7 @@ class SecureCredentialsStore(context: Context) {
         const val PREFS_NAME = "classgap_secure_auth"
         const val KEY_USER = "encrypted_user"
         const val KEY_PASSWORD = "encrypted_password"
+        const val KEY_CLOUD_COOKIES = "encrypted_cloud_cookies"
         const val KEY_ALIAS = "classgap_credentials_aes_key"
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -191,6 +217,23 @@ class LocalStore(context: Context) {
         }
     }
 
+    fun assignmentReminderEnabled(): Boolean = prefs.getBoolean(KEY_REMINDER_ENABLED, true)
+
+    fun setAssignmentReminderEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_REMINDER_ENABLED, enabled).apply()
+    }
+
+    fun lastReminderSignature(): String? = prefs.getString(KEY_REMINDER_SIGNATURE, null)
+
+    fun lastReminderAt(): Long = prefs.getLong(KEY_REMINDER_AT, 0L)
+
+    fun saveReminderSignature(signature: String, at: Long) {
+        prefs.edit()
+            .putString(KEY_REMINDER_SIGNATURE, signature)
+            .putLong(KEY_REMINDER_AT, at)
+            .apply()
+    }
+
     fun clearClassroomCache() {
         val editor = prefs.edit()
         for (key in prefs.all.keys) {
@@ -210,5 +253,8 @@ class LocalStore(context: Context) {
         const val KEY_FAVORITES = "favorites"
         const val KEY_LAST_CAMPUS = "last_campus_id"
         const val DATA_PREFIX = "classrooms_"
+        const val KEY_REMINDER_ENABLED = "assignment_reminder_enabled"
+        const val KEY_REMINDER_SIGNATURE = "assignment_reminder_signature"
+        const val KEY_REMINDER_AT = "assignment_reminder_at"
     }
 }

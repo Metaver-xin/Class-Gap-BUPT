@@ -3,24 +3,26 @@ package com.classgap.bupt.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -136,6 +138,7 @@ fun HeaderRadar(modifier: Modifier = Modifier) {
 fun ClassGapBottomBar(
     selectedTab: MainTab,
     onSelect: (MainTab) -> Unit,
+    cloudBadge: Int = 0,
 ) {
     Surface(
         color = White,
@@ -146,10 +149,10 @@ fun ClassGapBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .height(66.dp)
-                .padding(horizontal = 12.dp),
+                .height(72.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             BottomBarItem(
                 modifier = Modifier.weight(1f),
@@ -167,10 +170,11 @@ fun ClassGapBottomBar(
             )
             BottomBarItem(
                 modifier = Modifier.weight(1f),
-                selected = selectedTab == MainTab.TIMETABLE,
-                icon = Icons.AutoMirrored.Filled.List,
-                label = "个人课表",
-                onClick = { onSelect(MainTab.TIMETABLE) },
+                selected = selectedTab == MainTab.CLOUD,
+                icon = Icons.Filled.Notifications,
+                label = "教学云",
+                badgeCount = cloudBadge,
+                onClick = { onSelect(MainTab.CLOUD) },
             )
             BottomBarItem(
                 modifier = Modifier.weight(1f),
@@ -190,6 +194,7 @@ private fun BottomBarItem(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
+    badgeCount: Int = 0,
 ) {
     val background by animateColorAsState(
         targetValue = if (selected) CobaltSoft else Color.Transparent,
@@ -199,26 +204,56 @@ private fun BottomBarItem(
         targetValue = if (selected) Cobalt else InkSoft,
         label = "bottom_bar_foreground",
     )
-    Row(
+    Column(
         modifier = modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .height(54.dp)
+            .clip(RoundedCornerShape(20.dp))
             .background(background)
+            .then(
+                if (selected) {
+                    Modifier.border(1.dp, Cobalt.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                } else {
+                    Modifier
+                },
+            )
             .clickable(onClick = onClick),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = foreground,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(5.dp))
+        Box {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = foreground,
+                modifier = Modifier.size(20.dp),
+            )
+            if (badgeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 10.dp, y = (-6).dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Coral)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                        color = White,
+                        fontSize = 8.sp,
+                        lineHeight = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(3.dp))
         Text(
             text = label,
             color = foreground,
-            fontSize = 12.5.sp,
+            fontSize = 10.5.sp,
+            lineHeight = 12.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
         )

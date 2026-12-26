@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.classgap.bupt.AppUiState
 import com.classgap.bupt.RoomCoursesUiState
+import com.classgap.bupt.RoomTimetableUiState
 import com.classgap.bupt.TimetableUiState
 import com.classgap.bupt.data.BeijingTime
 import com.classgap.bupt.data.Campus
@@ -70,8 +72,10 @@ import com.classgap.bupt.data.Course
 import com.classgap.bupt.data.CourseDates
 import com.classgap.bupt.data.Curriculum
 import com.classgap.bupt.data.Room
+import com.classgap.bupt.data.RoomCourseOccurrence
 import com.classgap.bupt.data.RoomNames
 import com.classgap.bupt.data.RoomRules
+import com.classgap.bupt.data.RoomTimetableCatalog
 import com.classgap.bupt.data.SlotTimes
 import com.classgap.bupt.data.WeekdayDate
 import com.classgap.bupt.data.courseMatching
@@ -83,6 +87,7 @@ fun RoomCoursesScreen(
     state: AppUiState,
     courseState: RoomCoursesUiState,
     timetableState: TimetableUiState,
+    roomTimetableState: RoomTimetableUiState,
     onCampusChange: (Campus) -> Unit,
     onDateChange: (String) -> Unit,
     onShiftWeek: (Int) -> Unit,
@@ -94,6 +99,8 @@ fun RoomCoursesScreen(
     onCloseRoom: () -> Unit,
     onToggleFavorite: (Room) -> Unit,
     onOpenTimetable: () -> Unit,
+    onEnsureRoomTimetable: (String, String) -> Unit,
+    onReloadRoomTimetable: (String, String) -> Unit,
 ) {
     val now = state.nowMillis
     val today = remember(now) { BeijingTime.dateString(now) }
@@ -167,6 +174,12 @@ fun RoomCoursesScreen(
     }
     val curriculumForDate = remember(timetableState.curricula, date) {
         timetableState.curricula.values.firstOrNull { it.coversDate(date) }
+    }
+    // 教室完整课表来自整栋楼学期课表，需要按所选日期所在教学周过滤。
+    val selectedWeek = remember(timetableState.curricula, timetableState.currentWeek, date) {
+        val base = timetableState.currentWeek?.let { timetableState.curricula[it] }
+            ?: timetableState.curricula.values.firstOrNull()
+        base?.weekForDate(date)
     }
     val detailRoom = remember(data, courseState.selectedRoomId, courseState.pendingRoomKey) {
         val rooms = data?.rooms.orEmpty()
@@ -400,7 +413,7 @@ fun RoomCoursesScreen(
                                 border = BorderStroke(1.dp, Line.copy(alpha = 0.7f)),
                             ) {
                                 Text(
-                                    text = "占用由 14 节空闲教室名单推算。只有与本人课表匹配时才显示课程名，其他课程统一显示「有课 · 占用」；临时调课或教室借用请以现场为准。",
+                                    text = "占用由 14 节空闲教室名单推算，课程详情来自教务整栋楼课表并按所选日期所在教学周筛选；临时调课、教室借用或未开放数据的楼栋，请以现场为准。",
                                     color = InkMuted,
                                     fontSize = 11.sp,
                                     lineHeight = 16.sp,
@@ -423,9 +436,13 @@ fun RoomCoursesScreen(
             nowMillis = now,
             curriculum = curriculumForDate,
             timetableLoaded = timetableState.currentWeek != null || curriculumForDate != null,
+            selectedWeek = selectedWeek,
+            roomTimetableState = roomTimetableState,
             isFavorite = RoomRules.favoriteKey(campus.id, sheetRoom.id) in state.favorites,
             onDismiss = onCloseRoom,
             onToggleFavorite = { onToggleFavorite(sheetRoom) },
+            onEnsureRoomTimetable = { onEnsureRoomTimetable(campus.id, sheetRoom.building) },
+            onReloadRoomTimetable = { onReloadRoomTimetable(campus.id, sheetRoom.building) },
             onOpenTimetable = {
                 onCloseRoom()
                 onOpenTimetable()
@@ -1080,9 +1097,13 @@ private fun RoomCourseDetailSheet(
     nowMillis: Long,
     curriculum: Curriculum?,
     timetableLoaded: Boolean,
+    selectedWeek: Int?,
+    roomTimetableState: RoomTimetableUiState,
     isFavorite: Boolean,
     onDismiss: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onEnsureRoomTimetable: () -> Unit,
+    onReloadRoomTimetable: () -> Unit,
     onOpenTimetable: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1103,7 +1124,32 @@ private fun RoomCourseDetailSheet(
     val dayOfWeek = remember(date) {
         runCatching { java.time.LocalDate.parse(date).dayOfWeek.value }.getOrDefault(1)
     }
-    val dateLabel = "${CourseDates.prettyDate(date)} ${CourseDates.weekdayLabel(dayOfWeek)}"
+    val dateLabel = "${CourseDates.prettyDate(date)} ${CourseDates.weekdayLabel(dayOfWeek)}" +
+        (selectedWeek?.let { " · 第 $it 周" } ?: "")
+
+    val targetSupported = remember(campus.id, room.building) {
+        RoomTimetableCatalog.resolve(campus.id, room.building) != null
+    }
+    val buildingTable = roomTimetableState.tableFor(campus.id, room.building)
+    val tableLoading = roomTimetableState.isLoading(campus.id, room.building)
+    val tableError = roomTimetableState.errorFor(campus.id, room.building)
+    val tableFetchedAt = roomTimetableState.fetchedAtFor(campus.id, room.building)
+
+    LaunchedEffect(campus.id, room.building) {
+        if (targetSupported) onEnsureRoomTimetable()
+    }
+
+    // 按教室所在行（roomKey）与上课星期、节次取本楼栋课表；这里用空闲名单推算的 roomKey 对齐。
+    val otherByPeriod = remember(buildingTable, roomKey, dayOfWeek, selectedWeek) {
+        SlotTimes.all.associate { slot ->
+            slot.number to if (slot.index in room.availableSlots) {
+                emptyList()
+            } else {
+                buildingTable?.coursesInWeek(roomKey, dayOfWeek, slot.number, selectedWeek).orEmpty()
+            }
+        }
+    }
+    val namedOtherPeriods = otherByPeriod.values.count { it.isNotEmpty() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1213,6 +1259,15 @@ private fun RoomCourseDetailSheet(
                     }
                 }
             }
+            if (buildingTable != null && namedOtherPeriods > 0) {
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    text = "此外识别到 $namedOtherPeriods 节非本人课程详情",
+                    color = CoralDeep,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "$dateLabel · ${BeijingTime.updatedLabel(System.currentTimeMillis(), nowMillis)}",
@@ -1245,11 +1300,18 @@ private fun RoomCourseDetailSheet(
                 for (slot in SlotTimes.all) {
                     val available = slot.index in room.availableSlots
                     val matched = matchingByPeriod[slot.number]
+                    val others = otherByPeriod[slot.number].orEmpty()
                     CourseSlotRow(
                         slotLabel = slot.label,
                         slotRange = slot.range,
                         available = available,
                         matchedCourse = matched,
+                        otherCourses = others,
+                        tableLoading = tableLoading,
+                        tableError = tableError,
+                        targetSupported = targetSupported,
+                        weekKnown = selectedWeek != null,
+                        tableLoaded = buildingTable != null,
                     )
                 }
             }
@@ -1264,17 +1326,50 @@ private fun RoomCourseDetailSheet(
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Text(
                         text = when {
+                            !targetSupported -> "该楼栋暂未开放全校详细课表；有课节次仍显示占用情况与本人课程。"
+                            tableLoading && buildingTable == null -> "正在读取本楼栋全校课表，加载完成前有课节次先显示「有课 · 占用」…"
+                            tableError != null && buildingTable == null -> "全校课表加载失败：$tableError"
+                            buildingTable != null && selectedWeek == null -> "已读取本楼栋整学期课表；暂未定位所选日期所在教学周，下面展示整学期课程，可能包含非本周课程。"
+                            buildingTable != null -> "已按第 $selectedWeek 周筛选全校课表（本楼栋 ${buildingTable.rooms.size} 间教室），非本人课程也会显示课程名、教师、周次与班级。"
                             !timetableLoaded -> "正在读取你的课表；加载完成前，有课节次先显示为「有课 · 占用」。"
                             ownPeriods > 0 -> "重叠节次已匹配到你的个人课表，并显示课程名与教师。"
-                            else -> "这间教室当天没有你的课程；有课节次统一显示为「有课 · 占用」。"
+                            else -> "这间教室当天没有你的课程；有课节次先显示为「有课 · 占用」。"
                         },
-                        color = InkSoft,
+                        color = if (tableError != null && buildingTable == null) CoralDeep else InkSoft,
                         fontSize = 11.5.sp,
                         lineHeight = 17.sp,
                     )
+                    if (targetSupported && buildingTable != null && tableFetchedAt != null) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "全校课表获取于 ${BeijingTime.updatedLabel(tableFetchedAt, nowMillis)}" +
+                                if (selectedWeek == null) "" else " · 筛选第 $selectedWeek 周",
+                            color = InkMuted,
+                            fontSize = 10.5.sp,
+                        )
+                    }
+                    if (targetSupported && (tableError != null || buildingTable != null || tableLoading)) {
+                        Spacer(Modifier.height(2.dp))
+                        TextButton(
+                            onClick = onReloadRoomTimetable,
+                            enabled = !tableLoading,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = when {
+                                    tableLoading -> "正在同步全校课表…"
+                                    tableError != null -> "重试获取全校课表"
+                                    else -> "刷新全校课表"
+                                },
+                                color = if (tableLoading) InkMuted else Cobalt,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "占用由 14 节空闲教室名单推算；除本人课表外无法获取其他课程的课名，临时调课或教室借用请以现场为准。",
+                        text = "空闲由 14 节空闲教室名单推算；非本人课程来自网页教务的整栋楼课表，临时调课或教室借用请以现场为准。",
                         color = InkMuted,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
@@ -1314,26 +1409,41 @@ private fun CourseSlotRow(
     slotRange: String,
     available: Boolean,
     matchedCourse: Course?,
+    otherCourses: List<RoomCourseOccurrence>,
+    tableLoading: Boolean,
+    tableError: String?,
+    targetSupported: Boolean,
+    weekKnown: Boolean,
+    tableLoaded: Boolean,
 ) {
+    val hasOthers = otherCourses.isNotEmpty()
     val background = when {
         available -> CobaltSoft.copy(alpha = 0.62f)
         matchedCourse != null -> SunSoft
+        hasOthers -> Color(0xFFFFF7F3)
         else -> White
     }
     val borderColor = when {
         available -> Cobalt.copy(alpha = 0.14f)
         matchedCourse != null -> Sun.copy(alpha = 0.45f)
+        hasOthers -> Coral.copy(alpha = 0.30f)
         else -> Line.copy(alpha = 0.72f)
     }
     val timeColor = when {
         available -> CobaltInk
         matchedCourse != null -> SunDeep
+        hasOthers -> CoralDeep
         else -> Ink
     }
     val rangeColor = when {
         available -> CobaltInk.copy(alpha = 0.68f)
         matchedCourse != null -> SunDeep.copy(alpha = 0.72f)
         else -> InkMuted
+    }
+    val verticalAlign = if (matchedCourse == null && otherCourses.size > 1) {
+        Alignment.Top
+    } else {
+        Alignment.CenterVertically
     }
 
     Surface(
@@ -1346,9 +1456,13 @@ private fun CourseSlotRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = verticalAlign,
         ) {
-            Column(modifier = Modifier.width(80.dp)) {
+            Column(
+                modifier = Modifier
+                    .width(80.dp)
+                    .padding(top = if (verticalAlign == Alignment.Top) 2.dp else 0.dp),
+            ) {
                 Text(
                     text = slotLabel,
                     color = timeColor,
@@ -1422,7 +1536,79 @@ private fun CourseSlotRow(
                     }
                 }
 
+                hasOthers -> {
+                    Column(modifier = Modifier.weight(1f)) {
+                        otherCourses.forEachIndexed { index, course ->
+                            if (index > 0) {
+                                Spacer(Modifier.height(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(Coral.copy(alpha = 0.16f)),
+                                )
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            Row(verticalAlignment = Alignment.Top) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = course.courseName.ifBlank { "未知课程" },
+                                        color = Ink,
+                                        fontSize = 13.sp,
+                                        lineHeight = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val meta = listOf(
+                                        course.teacher,
+                                        course.weeksText,
+                                        course.className,
+                                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                                    if (meta.isNotBlank()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = meta,
+                                            color = InkSoft,
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 14.sp,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (course.flag.isNotBlank()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = "标记：${course.flag}",
+                                            color = CoralDeep,
+                                            fontSize = 10.sp,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Surface(shape = RoundedCornerShape(50), color = CoralSoft) {
+                                    Text(
+                                        text = "全校课表",
+                                        color = CoralDeep,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 else -> {
+                    val hint = when {
+                        !targetSupported -> "该楼栋暂未开放完整课表"
+                        tableLoading && !tableLoaded -> "正在读取全校课表…"
+                        tableError != null && !tableLoaded -> "全校课表加载失败"
+                        tableLoaded && !weekKnown -> "非本人课程（未按周筛选）"
+                        tableLoaded -> "本周课表未列出，可能为临时借用"
+                        else -> "非本人课程"
+                    }
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1438,9 +1624,11 @@ private fun CourseSlotRow(
                         }
                         Spacer(Modifier.weight(1f))
                         Text(
-                            text = "非本人课程",
+                            text = hint,
                             color = InkMuted,
                             fontSize = 10.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

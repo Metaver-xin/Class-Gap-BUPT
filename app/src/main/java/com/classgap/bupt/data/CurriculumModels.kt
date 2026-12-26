@@ -66,6 +66,15 @@ data class Curriculum(
         days.getOrNull(dayOfWeek - 1)?.date.orEmpty()
 
     fun coversDate(dateIso: String): Boolean = days.any { it.date == dateIso }
+
+    /** 以该周课表为锚点，换算任意日期所在的教学周；用于教室完整课表按周过滤。 */
+    fun weekForDate(dateIso: String): Int? {
+        val target = runCatching { LocalDate.parse(dateIso) }.getOrNull() ?: return null
+        val anchorIso = days.firstOrNull()?.date?.takeIf { it.isNotBlank() } ?: return null
+        val anchor = runCatching { LocalDate.parse(anchorIso) }.getOrNull() ?: return null
+        val diffDays = java.time.temporal.ChronoUnit.DAYS.between(anchor, target)
+        return week + Math.floorDiv(diffDays, 7L).toInt()
+    }
 }
 
 /** 教室课程页日期条上的一天。 */

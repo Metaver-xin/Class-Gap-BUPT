@@ -91,6 +91,7 @@ fun TimetableScreen(
     onBackToCurrentWeek: () -> Unit,
     onRefresh: () -> Unit,
     onOpenRoom: (Course, String) -> Unit,
+    embedded: Boolean = false,
 ) {
     val todayIso = remember(state.nowMillis) { BeijingTime.dateString(state.nowMillis) }
     var selectedCourse by remember { mutableStateOf<Course?>(null) }
@@ -112,16 +113,18 @@ fun TimetableScreen(
             .fillMaxSize()
             .background(Paper),
     ) {
-        TimetableHeader(
-            state = timetableState,
-            displayWeek = displayWeek,
-            curriculum = curriculum,
-            onRefresh = onRefresh,
-        )
+        if (!embedded) {
+            TimetableHeader(
+                state = timetableState,
+                displayWeek = displayWeek,
+                curriculum = curriculum,
+                onRefresh = onRefresh,
+            )
+        }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = if (embedded) 10.dp else 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             when {

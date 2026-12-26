@@ -4,19 +4,30 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.classgap.bupt.data.ApiException
+import com.classgap.bupt.data.AssignmentNotifier
 import com.classgap.bupt.data.BeijingTime
 import com.classgap.bupt.data.BuptApiClient
 import com.classgap.bupt.data.Campus
 import com.classgap.bupt.data.CampusDayData
 import com.classgap.bupt.data.ClassroomParser
+import com.classgap.bupt.data.CloudAssignment
+import com.classgap.bupt.data.CloudAssignmentRules
+import com.classgap.bupt.data.CloudAttachment
+import com.classgap.bupt.data.CloudAuthException
+import com.classgap.bupt.data.CloudPreviewInfo
+import com.classgap.bupt.data.CloudUser
 import com.classgap.bupt.data.Course
 import com.classgap.bupt.data.CourseDates
 import com.classgap.bupt.data.Curriculum
+import com.classgap.bupt.data.JwglGrades
+import com.classgap.bupt.data.JwglWebClient
 import com.classgap.bupt.data.LocalStore
 import com.classgap.bupt.data.Room
 import com.classgap.bupt.data.RoomRules
+import com.classgap.bupt.data.RoomTimetableCatalog
 import com.classgap.bupt.data.SecureCredentialsStore
 import com.classgap.bupt.data.SlotTimes
+import com.classgap.bupt.data.UCloudClient
 import com.classgap.bupt.data.WeekdayDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +48,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 enum class AppScreen { RESTORING, LOGIN, MAIN }
-enum class MainTab { CLASSROOMS, COURSES, TIMETABLE, PROFILE }
+enum class MainTab { CLASSROOMS, COURSES, CLOUD, PROFILE }
 
 data class UiNotice(val id: Long, val message: String)
 
@@ -106,16 +117,25 @@ private data class TimetableBootstrap(
     val current: Curriculum,
 )
 
+private data class CloudLoadData(
+    val user: CloudUser,
+    val courses: List<com.classgap.bupt.data.CloudCourse>,
+    val assignments: List<CloudAssignment>,
+    val partialFailure: Boolean,
+)
+
 class ClassGapViewModel(
     private val api: BuptApiClient,
     private val secureStore: SecureCredentialsStore,
     private val localStore: LocalStore,
+    private val appContext: Context? = null,
 ) : ViewModel() {
 
     constructor(context: Context) : this(
         api = BuptApiClient(),
         secureStore = SecureCredentialsStore(context),
         localStore = LocalStore(context),
+        appContext = context.applicationContext,
     )
 
     private val _state = MutableStateFlow(AppUiState())
@@ -126,6 +146,12 @@ class ClassGapViewModel(
 
     private val _timetable = MutableStateFlow(TimetableUiState())
     val timetable: StateFlow<TimetableUiState> = _timetable.asStateFlow()
+
+    private val _cloud = MutableStateFlow(CloudUiState(reminderEnabled = true))
+    val cloud: StateFlow<CloudUiState> = _cloud.asStateFlow()
+
+    private val _roomTimetable = MutableStateFlow(RoomTimetableUiState())
+    val roomTimetable: StateFlow<RoomTimetableUiState> = _roomTimetable.asStateFlow()
 
     @Volatile
     private var sessionToken: String? = null
@@ -143,6 +169,19 @@ class ClassGapViewModel(
     private var timetableJob: Job? = null
     private var weekJob: Job? = null
     private var noticeSequence = 0L
+
+    private val jwglWebClient = JwglWebClient()
+    @Volatile
+    private var cloudClient: UCloudClient? = null
+    @Volatile
+    private var cloudCookies: Map<String, String> = emptyMap()
+    private var cloudJob: Job? = null
+    private var cloudCourseJob: Job? = null
+    private var cloudAssignmentJob: Job? = null
+    private var cloudPreviewJob: Job? = null
+    private var gradesJob: Job? = null
+    private val roomTimetableJobs = mutableMapOf<String, Job?>()
+    private var pendingCloudIntent = false
 
     init {
         val now = System.currentTimeMillis()
@@ -162,8 +201,22 @@ class ClassGapViewModel(
             date = today,
             weekDates = CourseDates.weekDatesFor(today, now),
         )
+        _cloud.value = CloudUiState(reminderEnabled = localStore.assignmentReminderEnabled())
+        restoreCloudSession()
         restoreSession()
         startTicker()
+    }
+
+    private fun restoreCloudSession() {
+        viewModelScope.launch {
+            val raw = withContext(Dispatchers.IO) { secureStore.loadCloudCookies() }
+            val cookies = UCloudClient.deserializeCookies(raw)
+            if (cookies[UCloudClient.TOKEN_KEY].isNullOrBlank()) return@launch
+            cloudCookies = cookies
+            cloudClient = runCatching { UCloudClient(cookies) }.getOrNull()
+            _cloud.update { it.copy(sessionPresent = true) }
+            if (_state.value.screen == AppScreen.MAIN) maybeRefreshCloudForReminder()
+        }
     }
 
     private fun restoreSession() {
@@ -309,11 +362,19 @@ class ClassGapViewModel(
                     weekDates = CourseDates.weekDatesFor(today, now),
                 )
                 _timetable.value = TimetableUiState()
+                if (!fromRestore) {
+                    // 新的账号登录：清空上一个账号的网页教务 / 教学云 / 教室课表会话。
+                    resetCloudState(clearStoredCookies = true)
+                    jwglWebClient.clearSession()
+                    clearRoomTimetableState()
+                }
+                val openCloudAfterLogin = pendingCloudIntent
+                pendingCloudIntent = false
 
                 _state.update { s ->
                     s.copy(
                         screen = AppScreen.MAIN,
-                        tab = MainTab.CLASSROOMS,
+                        tab = if (openCloudAfterLogin) MainTab.CLOUD else MainTab.CLASSROOMS,
                         campus = campus,
                         login = s.login.copy(
                             isSubmitting = false,
@@ -344,6 +405,12 @@ class ClassGapViewModel(
                     )
                 }
                 loadCampus(campus.id, userInitiated = false)
+                if (openCloudAfterLogin) {
+                    _cloud.update { it.copy(tab = CloudTab.ASSIGNMENTS) }
+                    ensureCloudLoaded()
+                } else {
+                    maybeRefreshCloudForReminder()
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -597,6 +664,13 @@ class ClassGapViewModel(
         _state.update { it.copy(nowMillis = now) }
         if (current.screen != AppScreen.MAIN) return
         if (current.tab == MainTab.COURSES) ensureCoursesLoaded()
+        if (current.tab == MainTab.CLOUD) {
+            val cloud = _cloud.value
+            val loadedAt = cloud.loadedAt
+            if (cloud.sessionPresent && (loadedAt == null || now - loadedAt > CLOUD_REFRESH_MS)) {
+                if (!cloud.loading) refreshCloudInternal(silent = cloud.user != null)
+            }
+        }
         if (current.loadingCampusId != null) return
         val today = BeijingTime.dateString(now)
         val data = current.dataByCampus[current.campus.id]?.takeIf { it.date == today }
@@ -641,7 +715,9 @@ class ClassGapViewModel(
                             loadCampus(latest.campus.id, userInitiated = false)
                         }
                         if (latest.tab == MainTab.COURSES) ensureCoursesLoaded()
-                        if (latest.tab == MainTab.TIMETABLE) ensureTimetableLoaded()
+                        if (latest.tab == MainTab.CLOUD && _cloud.value.tab == CloudTab.TIMETABLE) {
+                            ensureTimetableLoaded()
+                        }
                     }
                 } else {
                     _state.update { it.copy(nowMillis = now) }
@@ -721,11 +797,28 @@ class ClassGapViewModel(
     }
 
     fun selectTab(tab: MainTab) {
+        val previous = _state.value.tab
+        if (tab == MainTab.CLOUD && previous == MainTab.CLOUD && _state.value.screen == AppScreen.MAIN) {
+            // 再次点击底部「教学云」：先回到课程/作业列表。
+            if (_cloud.value.selectedAssignmentId != null) {
+                closeCloudAssignment()
+            } else if (_cloud.value.selectedCourseId != null) {
+                closeCloudCourse()
+            } else if (_cloud.value.tab != CloudTab.COURSES) {
+                _cloud.update { it.copy(tab = CloudTab.COURSES) }
+                ensureCloudLoaded()
+            }
+            return
+        }
         _state.update { it.copy(tab = tab) }
         if (_state.value.screen != AppScreen.MAIN) return
         when (tab) {
             MainTab.COURSES -> ensureCoursesLoaded()
-            MainTab.TIMETABLE -> ensureTimetableLoaded()
+            MainTab.CLOUD -> when (_cloud.value.tab) {
+                CloudTab.TIMETABLE -> ensureTimetableLoaded()
+                CloudTab.GRADES -> ensureGradesLoaded()
+                else -> ensureCloudLoaded()
+            }
             else -> Unit
         }
     }
@@ -738,6 +831,9 @@ class ClassGapViewModel(
         courseJob?.cancel(); courseJob = null
         timetableJob?.cancel(); timetableJob = null
         weekJob?.cancel(); weekJob = null
+        clearRoomTimetableState()
+        gradesJob?.cancel(); gradesJob = null
+        _cloud.update { it.copy(grades = null, gradesError = null, gradesLoading = false) }
         val clearedAt = System.currentTimeMillis()
         _roomCourses.value = RoomCoursesUiState(
             campus = _roomCourses.value.campus,
@@ -762,10 +858,8 @@ class ClassGapViewModel(
                 )
             }
             loadCampus(_state.value.campus.id, userInitiated = false)
-            when (_state.value.tab) {
-                MainTab.COURSES -> ensureCoursesLoaded()
-                MainTab.TIMETABLE -> ensureTimetableLoaded()
-                else -> Unit
+            if (_state.value.tab == MainTab.CLOUD && _cloud.value.tab == CloudTab.TIMETABLE) {
+                ensureTimetableLoaded()
             }
         }
     }
@@ -779,6 +873,16 @@ class ClassGapViewModel(
         courseJob?.cancel(); courseJob = null
         timetableJob?.cancel(); timetableJob = null
         weekJob?.cancel(); weekJob = null
+        cloudJob?.cancel(); cloudJob = null
+        cloudCourseJob?.cancel(); cloudCourseJob = null
+        cloudAssignmentJob?.cancel(); cloudAssignmentJob = null
+        cloudPreviewJob?.cancel(); cloudPreviewJob = null
+        gradesJob?.cancel(); gradesJob = null
+        jwglWebClient.clearSession()
+        clearRoomTimetableState()
+        resetCloudState(clearStoredCookies = true)
+        pendingCloudIntent = false
+        appContext?.let { AssignmentNotifier.cancel(it) }
         sessionToken = null
         sessionUser = null
         sessionPassword = null
@@ -1170,6 +1274,727 @@ class ClassGapViewModel(
         }
     }
 
+    // ---------------------------------------------------------------------
+    // 教室完整课表（网页版强智教务：整栋楼的学期课表，按周过滤）
+    // ---------------------------------------------------------------------
+
+    fun ensureRoomTimetable(campusId: String, building: String) {
+        loadRoomTimetable(campusId, building, force = false)
+    }
+
+    fun reloadRoomTimetable(campusId: String, building: String) {
+        loadRoomTimetable(campusId, building, force = true)
+    }
+
+    private fun loadRoomTimetable(campusId: String, building: String, force: Boolean) {
+        if (_state.value.screen != AppScreen.MAIN) return
+        val target = RoomTimetableCatalog.resolve(campusId, building) ?: return
+        val key = target.cacheKey
+        val current = _roomTimetable.value
+        if (!force) {
+            val fetchedAt = current.fetchedAt[key]
+            if (current.tables.containsKey(key) && fetchedAt != null &&
+                System.currentTimeMillis() - fetchedAt <= ROOM_TIMETABLE_TTL_MS
+            ) {
+                return
+            }
+        }
+        if (key in current.loadingKeys) return
+        val user = sessionUser ?: return
+        val pass = sessionPassword ?: return
+        _roomTimetable.update {
+            it.copy(loadingKeys = it.loadingKeys + key, errors = it.errors - key)
+        }
+        roomTimetableJobs[key]?.cancel()
+        roomTimetableJobs[key] = viewModelScope.launch {
+            try {
+                val table = withContext(Dispatchers.IO) {
+                    jwglWebClient.fetchBuildingTimetable(campusId, building, user, pass)
+                }
+                _roomTimetable.update { s ->
+                    s.copy(
+                        tables = s.tables + (key to table),
+                        loadingKeys = s.loadingKeys - key,
+                        errors = s.errors - key,
+                        fetchedAt = s.fetchedAt + (key to System.currentTimeMillis()),
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val message = friendlyMessage(error)
+                _roomTimetable.update { s ->
+                    s.copy(
+                        loadingKeys = s.loadingKeys - key,
+                        errors = s.errors + (key to message),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun clearRoomTimetableState() {
+        roomTimetableJobs.values.forEach { it?.cancel() }
+        roomTimetableJobs.clear()
+        _roomTimetable.value = RoomTimetableUiState()
+    }
+
+    // ---------------------------------------------------------------------
+    // 教学云：课程 / 作业 / 课件 / 成绩 / 提醒
+    // ---------------------------------------------------------------------
+
+    fun openCloudLogin() {
+        _cloud.update { it.copy(loginVisible = true) }
+    }
+
+    fun dismissCloudLogin() {
+        _cloud.update { it.copy(loginVisible = false) }
+    }
+
+    fun logoutCloud() {
+        resetCloudState(clearStoredCookies = true)
+        appContext?.let { AssignmentNotifier.cancel(it) }
+        _state.update { it.copy(notice = UiNotice(++noticeSequence, "已退出教学云")) }
+    }
+
+    /** 教学云可见 WebView 完成 CAS 登录后，从 CookieManager 取到的 iClass-* Cookie。 */
+    fun onCloudLoginCookies(rawCookie: String) {
+        val parsed = UCloudClient.parseCookieString(rawCookie)
+        val keep = parsed.filterKeys {
+            it.startsWith("iClass-") || it == "token" || it == "refresh_token"
+        }
+        if (keep[UCloudClient.TOKEN_KEY].isNullOrBlank()) return
+        cloudCookies = keep
+        cloudClient = runCatching { UCloudClient(keep) }.getOrNull()
+        _cloud.update { it.copy(sessionPresent = true, loginVisible = false, error = null) }
+        viewModelScope.launch {
+            val raw = UCloudClient.serializeCookies(keep)
+            withContext(Dispatchers.IO) { secureStore.saveCloudCookies(raw) }
+        }
+        refreshCloudInternal(silent = false)
+    }
+
+    fun selectCloudTab(tab: CloudTab) {
+        _cloud.update { it.copy(tab = tab) }
+        when (tab) {
+            CloudTab.GRADES -> ensureGradesLoaded()
+            CloudTab.TIMETABLE -> ensureTimetableLoaded()
+            else -> ensureCloudLoaded()
+        }
+    }
+
+    /** 从教室课程页的「查看个人课表」进入教学云内的课表页。 */
+    fun openCloudTimetable() {
+        if (_state.value.screen != AppScreen.MAIN) return
+        cloudCourseJob?.cancel(); cloudCourseJob = null
+        cloudAssignmentJob?.cancel(); cloudAssignmentJob = null
+        cloudPreviewJob?.cancel(); cloudPreviewJob = null
+        _cloud.update {
+            it.copy(
+                tab = CloudTab.TIMETABLE,
+                selectedCourseId = null,
+                courseTree = null,
+                courseTreeError = null,
+                courseTreeLoading = false,
+                selectedAssignmentId = null,
+                assignmentDetail = null,
+                preview = null,
+                previewLoadingId = null,
+            )
+        }
+        _state.update { it.copy(tab = MainTab.CLOUD) }
+        ensureTimetableLoaded()
+    }
+
+    fun ensureCloudLoaded() {
+        if (_state.value.screen != AppScreen.MAIN) return
+        val current = _cloud.value
+        if (!current.sessionPresent) return
+        if (current.user == null && !current.loading) {
+            refreshCloudInternal(silent = false)
+        } else if (current.tab == CloudTab.GRADES) {
+            ensureGradesLoaded()
+        }
+    }
+
+    fun refreshCloud() {
+        if (_state.value.screen != AppScreen.MAIN) return
+        val current = _cloud.value
+        if (!current.sessionPresent) {
+            openCloudLogin()
+            return
+        }
+        refreshCloudInternal(silent = current.user != null)
+    }
+
+    private fun maybeRefreshCloudForReminder() {
+        if (_state.value.screen != AppScreen.MAIN) return
+        val current = _cloud.value
+        if (!current.reminderEnabled || !current.sessionPresent) return
+        if (current.loading) return
+        val loadedAt = current.loadedAt
+        if (loadedAt != null && System.currentTimeMillis() - loadedAt <= CLOUD_REFRESH_MS) {
+            handleAssignmentReminder()
+            return
+        }
+        refreshCloudInternal(silent = true)
+    }
+
+    private fun ensureCloudClient(): UCloudClient {
+        cloudClient?.let { return it }
+        if (cloudCookies[UCloudClient.TOKEN_KEY].isNullOrBlank()) {
+            throw CloudAuthException("教学云尚未登录。")
+        }
+        return UCloudClient(cloudCookies).also { cloudClient = it }
+    }
+
+    private fun refreshCloudInternal(silent: Boolean) {
+        if (_state.value.screen != AppScreen.MAIN) return
+        val current = _cloud.value
+        if (!current.sessionPresent) return
+        if (cloudJob?.isActive == true) return
+        _cloud.update {
+            it.copy(
+                loading = true,
+                refreshing = silent && it.user != null,
+                error = null,
+                partialWarning = null,
+            )
+        }
+        cloudJob = viewModelScope.launch {
+            try {
+                val client = ensureCloudClient()
+                val result = withContext(Dispatchers.IO) {
+                    val user = client.fetchUser()
+                    val courses = client.fetchCurrentCourses()
+                    val failures = java.util.concurrent.atomic.AtomicInteger(0)
+                    val lists = coroutineScope {
+                        courses.map { course ->
+                            async(Dispatchers.IO) {
+                                try {
+                                    client.fetchAssignments(course, user.id)
+                                } catch (error: CloudAuthException) {
+                                    throw error
+                                } catch (_: Exception) {
+                                    failures.incrementAndGet()
+                                    emptyList()
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    CloudLoadData(
+                        user = user,
+                        courses = courses,
+                        assignments = sortGlobalAssignments(lists.flatten()),
+                        partialFailure = failures.get() > 0,
+                    )
+                }
+                _cloud.update { s ->
+                    s.copy(
+                        sessionPresent = true,
+                        user = result.user,
+                        courses = result.courses,
+                        assignments = result.assignments,
+                        loading = false,
+                        refreshing = false,
+                        error = null,
+                        partialWarning = if (result.partialFailure) "部分课程的作业列表加载失败，可下拉刷新重试。" else null,
+                        loadedAt = System.currentTimeMillis(),
+                    )
+                }
+                handleAssignmentReminder()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: CloudAuthException) {
+                clearCloudSession(error.message ?: "教学云登录已过期，请重新登录。")
+            } catch (error: Exception) {
+                _cloud.update {
+                    it.copy(loading = false, refreshing = false, error = friendlyMessage(error))
+                }
+            }
+        }
+    }
+
+    private fun sortGlobalAssignments(list: List<CloudAssignment>): List<CloudAssignment> =
+        list.sortedWith(Comparator { a, b ->
+            val aTodo = a.countsAsTodo
+            val bTodo = b.countsAsTodo
+            if (aTodo != bTodo) return@Comparator if (aTodo) -1 else 1
+            if (aTodo) {
+                todoOrder.compare(a, b)
+            } else {
+                deadlineSortKey(b.endTime).compareTo(deadlineSortKey(a.endTime))
+            }
+        })
+
+    private fun clearCloudSession(message: String) {
+        val reminder = _cloud.value.reminderEnabled
+        val tab = _cloud.value.tab
+        cloudClient = null
+        cloudCookies = emptyMap()
+        _cloud.value = CloudUiState(
+            reminderEnabled = reminder,
+            tab = tab,
+            error = message,
+        )
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { secureStore.clearCloudCookies() }
+        }
+    }
+
+    private fun resetCloudState(clearStoredCookies: Boolean) {
+        cloudJob?.cancel(); cloudJob = null
+        cloudCourseJob?.cancel(); cloudCourseJob = null
+        cloudAssignmentJob?.cancel(); cloudAssignmentJob = null
+        cloudPreviewJob?.cancel(); cloudPreviewJob = null
+        cloudClient = null
+        cloudCookies = emptyMap()
+        _cloud.value = CloudUiState(reminderEnabled = localStore.assignmentReminderEnabled())
+        if (clearStoredCookies) {
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) { secureStore.clearCloudCookies() }
+            }
+        }
+    }
+
+    fun openCloudCourse(courseId: String) {
+        val current = _cloud.value
+        if (current.courses.none { it.id == courseId }) return
+        cloudAssignmentJob?.cancel(); cloudAssignmentJob = null
+        _cloud.update {
+            it.copy(
+                selectedCourseId = courseId,
+                courseTree = null,
+                courseTreeError = null,
+                courseTreeLoading = false,
+                selectedAssignmentId = null,
+                assignmentDetail = null,
+            )
+        }
+        loadCourseTree(courseId, force = true)
+    }
+
+    fun reloadCloudCourseTree() {
+        val courseId = _cloud.value.selectedCourseId ?: return
+        loadCourseTree(courseId, force = true)
+    }
+
+    fun closeCloudCourse() {
+        cloudCourseJob?.cancel(); cloudCourseJob = null
+        cloudAssignmentJob?.cancel(); cloudAssignmentJob = null
+        _cloud.update {
+            it.copy(
+                selectedCourseId = null,
+                courseTree = null,
+                courseTreeError = null,
+                courseTreeLoading = false,
+                selectedAssignmentId = null,
+                assignmentDetail = null,
+            )
+        }
+    }
+
+    private fun loadCourseTree(courseId: String, force: Boolean) {
+        val current = _cloud.value
+        if (!force && current.courseTree?.siteId == courseId) return
+        val user = current.user ?: return
+        cloudCourseJob?.cancel()
+        _cloud.update { it.copy(courseTreeLoading = true, courseTreeError = null) }
+        cloudCourseJob = viewModelScope.launch {
+            try {
+                val tree = withContext(Dispatchers.IO) {
+                    ensureCloudClient().fetchCourseTree(courseId, user.id)
+                }
+                if (_cloud.value.selectedCourseId == courseId) {
+                    _cloud.update {
+                        it.copy(courseTree = tree, courseTreeLoading = false, courseTreeError = null)
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: CloudAuthException) {
+                clearCloudSession(error.message ?: "教学云登录已过期，请重新登录。")
+            } catch (error: Exception) {
+                if (_cloud.value.selectedCourseId == courseId) {
+                    _cloud.update {
+                        it.copy(courseTreeLoading = false, courseTreeError = friendlyMessage(error))
+                    }
+                }
+            }
+        }
+    }
+
+    fun openCloudAssignment(assignmentId: String) {
+        val current = _cloud.value
+        val assignment = current.assignments.firstOrNull { it.id == assignmentId }
+        val course = current.course(assignment?.siteId ?: current.selectedCourseId)
+        val courseId = assignment?.siteId ?: course?.id.orEmpty()
+        val courseName = assignment?.courseName ?: course?.name.orEmpty()
+        val teacher = assignment?.courseTeacher ?: course?.teacherText.orEmpty()
+        cloudAssignmentJob?.cancel()
+        _cloud.update {
+            it.copy(
+                selectedAssignmentId = assignmentId,
+                assignmentDetail = CloudAssignmentDetailUi(
+                    assignmentId = assignmentId,
+                    courseId = courseId,
+                    courseName = courseName,
+                    courseTeacher = teacher,
+                    loading = true,
+                ),
+            )
+        }
+        loadAssignmentDetail(assignmentId, courseId, courseName, teacher)
+    }
+
+    fun retryCloudAssignment() {
+        val current = _cloud.value.assignmentDetail ?: return
+        openCloudAssignment(current.assignmentId)
+    }
+
+    fun closeCloudAssignment() {
+        cloudAssignmentJob?.cancel(); cloudAssignmentJob = null
+        _cloud.update {
+            it.copy(selectedAssignmentId = null, assignmentDetail = null)
+        }
+    }
+
+    private fun loadAssignmentDetail(
+        assignmentId: String,
+        courseId: String,
+        courseName: String,
+        teacher: String,
+    ) {
+        cloudAssignmentJob = viewModelScope.launch {
+            try {
+                val bundle = withContext(Dispatchers.IO) {
+                    fetchAssignmentBundle(ensureCloudClient(), assignmentId, courseId, courseName, teacher)
+                }
+                if (_cloud.value.selectedAssignmentId == assignmentId) {
+                    _cloud.update { it.copy(assignmentDetail = bundle) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: CloudAuthException) {
+                clearCloudSession(error.message ?: "教学云登录已过期，请重新登录。")
+            } catch (error: Exception) {
+                if (_cloud.value.selectedAssignmentId == assignmentId) {
+                    _cloud.update { state ->
+                        state.copy(
+                            assignmentDetail = state.assignmentDetail?.copy(
+                                loading = false,
+                                error = friendlyMessage(error),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun fetchAssignmentBundle(
+        client: UCloudClient,
+        assignmentId: String,
+        courseId: String,
+        courseName: String,
+        teacher: String,
+    ): CloudAssignmentDetailUi {
+        val detail = client.fetchAssignmentDetail(assignmentId)
+        val rawSubmit = client.fetchSubmitView(assignmentId)
+        val effectiveStatus = if (detail.status != 0) detail.status else rawSubmit.status
+        val effectiveAssignmentStatus = if (rawSubmit.assignmentStatus in listOf(0, 1, 2, 99)) {
+            rawSubmit.assignmentStatus
+        } else {
+            detail.assignmentStatus
+        }
+        val submit = rawSubmit.copy(
+            status = effectiveStatus,
+            assignmentStatus = effectiveAssignmentStatus,
+            isOvertimeCommit = detail.isOvertimeCommit,
+        )
+        val teacherIds = detail.teacherAttachmentIds
+        val myIds = submit.attachmentIds
+        val allIds = (teacherIds + myIds).distinct()
+        val info = if (allIds.isEmpty()) {
+            emptyMap()
+        } else {
+            try {
+                client.fetchResourceInfo(allIds)
+            } catch (error: CloudAuthException) {
+                throw error
+            } catch (_: Exception) {
+                emptyMap()
+            }
+        }
+        val teacherAttachments = teacherIds.map { id ->
+            info[id] ?: CloudAttachment(id, "教师附件（编号 ${id.takeLast(4)}）", "", "")
+        }
+        val myAttachments = myIds.map { id ->
+            info[id] ?: CloudAttachment(id, "我的附件（编号 ${id.takeLast(4)}）", "", "")
+        }
+        return CloudAssignmentDetailUi(
+            assignmentId = assignmentId,
+            courseId = courseId,
+            courseName = courseName,
+            courseTeacher = teacher,
+            detail = detail,
+            submitView = submit,
+            teacherAttachments = teacherAttachments,
+            myAttachments = myAttachments,
+            loading = false,
+            error = null,
+            canSubmit = CloudAssignmentRules.canSubmit(
+                status = effectiveStatus,
+                assignmentStatus = effectiveAssignmentStatus,
+                isOvertimeCommit = detail.isOvertimeCommit,
+            ),
+        )
+    }
+
+    fun submitCloudAssignment(content: String, files: List<CloudUploadFile>) {
+        val current = _cloud.value
+        val detailUi = current.assignmentDetail ?: return
+        if (detailUi.submitting || detailUi.loading || detailUi.error != null) return
+        if (!detailUi.canSubmit) return
+        val user = current.user ?: return
+        val trimmed = content.replace(Regex("[\\s\\n\\t]+$"), "")
+        if (trimmed.isEmpty() && files.isEmpty() && detailUi.myAttachments.isEmpty()) {
+            _cloud.update { state ->
+                state.copy(
+                    assignmentDetail = state.assignmentDetail?.copy(
+                        submitError = "请填写作业内容或添加附件后再提交。",
+                    ),
+                )
+            }
+            return
+        }
+        val totalUpload = files.sumOf { it.bytes.size.toLong() }
+        if (totalUpload > MAX_SUBMIT_UPLOAD_BYTES) {
+            _cloud.update { state ->
+                state.copy(
+                    assignmentDetail = state.assignmentDetail?.copy(
+                        submitError = "本次附件合计超过 100MB，请减少附件后重试。",
+                    ),
+                )
+            }
+            return
+        }
+        val assignmentId = detailUi.assignmentId
+        _cloud.update { state ->
+            state.copy(
+                assignmentDetail = state.assignmentDetail?.copy(
+                    submitting = true,
+                    submitError = null,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    val client = ensureCloudClient()
+                    val uploadedIds = files.map { file ->
+                        client.uploadAttachment(
+                            userId = user.id,
+                            fileName = file.name,
+                            mimeType = file.mimeType,
+                            bytes = file.bytes,
+                        )
+                    }
+                    val ids = detailUi.myAttachments.map { it.resourceId } + uploadedIds
+                    client.submitAssignment(
+                        userId = user.id,
+                        assignmentId = assignmentId,
+                        assignmentType = detailUi.detail?.assignmentType ?: 0,
+                        content = trimmed,
+                        attachmentIds = ids,
+                    )
+                    fetchAssignmentBundle(
+                        client = client,
+                        assignmentId = assignmentId,
+                        courseId = detailUi.courseId,
+                        courseName = detailUi.courseName,
+                        teacher = detailUi.courseTeacher,
+                    )
+                }
+                if (_cloud.value.selectedAssignmentId == assignmentId) {
+                    _cloud.update { it.copy(assignmentDetail = updated) }
+                }
+                _state.update {
+                    it.copy(notice = UiNotice(++noticeSequence, "作业提交成功"))
+                }
+                refreshCloudInternal(silent = true)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: CloudAuthException) {
+                clearCloudSession(error.message ?: "教学云登录已过期，请重新登录。")
+            } catch (error: Exception) {
+                val message = friendlyMessage(error)
+                _cloud.update { state ->
+                    if (state.assignmentDetail?.assignmentId == assignmentId) {
+                        state.copy(
+                            assignmentDetail = state.assignmentDetail.copy(
+                                submitting = false,
+                                submitError = message,
+                            ),
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleAssignmentReminder(enabled: Boolean) {
+        localStore.setAssignmentReminderEnabled(enabled)
+        _cloud.update { it.copy(reminderEnabled = enabled) }
+        if (!enabled) {
+            appContext?.let { AssignmentNotifier.cancel(it) }
+        } else if (_cloud.value.assignments.isNotEmpty()) {
+            handleAssignmentReminder()
+        } else {
+            maybeRefreshCloudForReminder()
+        }
+    }
+
+    fun onNotificationPermissionResult(granted: Boolean) {
+        if (granted) {
+            handleAssignmentReminder()
+        } else {
+            _state.update {
+                it.copy(notice = UiNotice(++noticeSequence, "未授予通知权限，作业提醒暂只在 App 内显示"))
+            }
+        }
+    }
+
+    private fun handleAssignmentReminder() {
+        val context = appContext ?: return
+        val current = _cloud.value
+        if (!current.reminderEnabled) return
+        val todos = current.pendingTodos
+        if (todos.isEmpty()) {
+            AssignmentNotifier.cancel(context)
+            localStore.saveReminderSignature("", System.currentTimeMillis())
+            return
+        }
+        val signature = todos.take(6).joinToString("|") { "${it.id}:${it.status}:${it.assignmentStatus}" } +
+            "#${todos.size}"
+        val now = System.currentTimeMillis()
+        val lastAt = localStore.lastReminderAt()
+        if (signature == localStore.lastReminderSignature() && now - lastAt < REMINDER_REPEAT_MS) return
+        if (!AssignmentNotifier.hasPermission(context)) return
+        AssignmentNotifier.notifyPending(context, todos)
+        localStore.saveReminderSignature(signature, now)
+    }
+
+    // ---------------------------------------------------------------------
+    // 教学云课件预览
+    // ---------------------------------------------------------------------
+
+    fun openCloudPreview(attachment: CloudAttachment) {
+        val current = _cloud.value
+        if (current.previewLoadingId != null) return
+        _cloud.update { it.copy(previewLoadingId = attachment.resourceId) }
+        cloudPreviewJob?.cancel()
+        cloudPreviewJob = viewModelScope.launch {
+            try {
+                val info: CloudPreviewInfo = withContext(Dispatchers.IO) {
+                    ensureCloudClient().fetchPreview(attachment.resourceId)
+                }
+                _cloud.update { state ->
+                    state.copy(
+                        previewLoadingId = null,
+                        preview = CloudPreviewUi(
+                            resourceId = attachment.resourceId,
+                            title = attachment.name,
+                            ext = attachment.ext,
+                            viewerUrl = info.viewerUrl(attachment.ext),
+                            downloadUrl = info.previewUrl,
+                            directUrl = attachment.directUrl,
+                        ),
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: CloudAuthException) {
+                _cloud.update { it.copy(previewLoadingId = null) }
+                clearCloudSession(error.message ?: "教学云登录已过期，请重新登录。")
+            } catch (error: Exception) {
+                _cloud.update { it.copy(previewLoadingId = null) }
+                _state.update {
+                    it.copy(notice = UiNotice(++noticeSequence, friendlyMessage(error)))
+                }
+            }
+        }
+    }
+
+    fun closeCloudPreview() {
+        cloudPreviewJob?.cancel(); cloudPreviewJob = null
+        _cloud.update { it.copy(preview = null, previewLoadingId = null) }
+    }
+
+    // ---------------------------------------------------------------------
+    // 教务成绩（网页版强智教务最终成绩）
+    // ---------------------------------------------------------------------
+
+    fun ensureGradesLoaded() {
+        val current = _cloud.value
+        if (current.gradesLoading || current.grades != null) return
+        loadGrades()
+    }
+
+    fun refreshGrades() {
+        if (_cloud.value.gradesLoading) return
+        loadGrades()
+    }
+
+    fun selectGradesTerm(term: String?) {
+        _cloud.update { it.copy(gradesTerm = term) }
+    }
+
+    private fun loadGrades() {
+        val user = sessionUser
+        val pass = sessionPassword
+        if (user == null || pass == null) {
+            _cloud.update { it.copy(gradesError = "登录已过期，请重新登录。") }
+            return
+        }
+        gradesJob?.cancel()
+        _cloud.update { it.copy(gradesLoading = true, gradesError = null) }
+        gradesJob = viewModelScope.launch {
+            try {
+                val result: JwglGrades = withContext(Dispatchers.IO) {
+                    jwglWebClient.fetchGrades(user, pass)
+                }
+                _cloud.update { state ->
+                    state.copy(
+                        gradesLoading = false,
+                        grades = result,
+                        gradesError = null,
+                        gradesTerm = state.gradesTerm?.takeIf { it in result.terms },
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _cloud.update {
+                    it.copy(gradesLoading = false, gradesError = friendlyMessage(error))
+                }
+            }
+        }
+    }
+
+    fun handleOpenCloudIntent(open: Boolean) {
+        if (!open) return
+        _cloud.update { it.copy(tab = CloudTab.ASSIGNMENTS) }
+        if (_state.value.screen == AppScreen.MAIN) {
+            _state.update { it.copy(tab = MainTab.CLOUD) }
+            ensureCloudLoaded()
+        } else {
+            pendingCloudIntent = true
+        }
+    }
+
     /** 用现有账号密码换取/刷新 token；鉴权失效时重登一次再重试。 */
     private fun <T> runWithSession(block: (String) -> T): T {
         val user = sessionUser ?: throw ApiException("登录已过期，请重新登录。", isAuthError = true)
@@ -1203,5 +2028,9 @@ class ClassGapViewModel(
     companion object {
         private const val CACHE_TTL_MS = 60_000L
         private const val SLOT_FETCH_CONCURRENCY = 6
+        private const val CLOUD_REFRESH_MS = 10 * 60_000L
+        private const val ROOM_TIMETABLE_TTL_MS = 10 * 60_000L
+        private const val REMINDER_REPEAT_MS = 6 * 60 * 60_000L
+        private const val MAX_SUBMIT_UPLOAD_BYTES = 100L * 1024 * 1024
     }
 }

@@ -25,10 +25,13 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.classgap.bupt.AppUiState
 import com.classgap.bupt.BuildConfig
+import com.classgap.bupt.CloudUiState
 import com.classgap.bupt.data.CampusDayData
 
 private enum class ProfileDialog { LOGOUT, CLEAR_ALL }
@@ -57,6 +61,10 @@ private enum class ProfileDialog { LOGOUT, CLEAR_ALL }
 fun ProfileScreen(
     state: AppUiState,
     data: CampusDayData?,
+    cloud: CloudUiState,
+    notificationPermissionGranted: Boolean,
+    onToggleReminder: (Boolean) -> Unit,
+    onRequestNotificationPermission: () -> Unit,
     onClearCache: () -> Unit,
     onLogout: () -> Unit,
     onClearAll: () -> Unit,
@@ -211,6 +219,149 @@ fun ProfileScreen(
                 }
             }
 
+            item(key = "cloud") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(26.dp),
+                    color = White,
+                    border = BorderStroke(1.dp, Line.copy(alpha = 0.75f)),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "教学云与提醒",
+                            color = Ink,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(SunSoft),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Notifications,
+                                    contentDescription = null,
+                                    tint = SunDeep,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "作业未完成提醒",
+                                    color = Ink,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = when {
+                                        !cloud.reminderEnabled -> "已关闭；开启后会在有未完成作业时提醒"
+                                        cloud.user == null -> "已开启；登录教学云并同步作业后开始提醒"
+                                        cloud.pendingCount > 0 -> "已开启 · 当前 ${cloud.pendingCount} 项作业待完成"
+                                        else -> "已开启 · 当前没有未完成作业"
+                                    },
+                                    color = InkSoft,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = cloud.reminderEnabled,
+                                onCheckedChange = { enabled ->
+                                    onToggleReminder(enabled)
+                                    if (enabled && !notificationPermissionGranted) {
+                                        onRequestNotificationPermission()
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = White,
+                                    checkedTrackColor = Cobalt,
+                                    uncheckedThumbColor = White,
+                                    uncheckedTrackColor = InkMuted.copy(alpha = 0.5f),
+                                    uncheckedBorderColor = Color.Transparent,
+                                ),
+                            )
+                        }
+                        if (cloud.reminderEnabled && !notificationPermissionGranted) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(SunSoft)
+                                    .padding(start = 11.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "系统通知权限未开启，提醒目前只在 App 内显示。",
+                                    color = SunDeep,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 15.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = onRequestNotificationPermission,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "开启通知",
+                                        color = SunDeep,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                        ThinDivider()
+                        Row(
+                            modifier = Modifier.padding(top = 11.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "北邮教学云账号",
+                                    color = Ink,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = when {
+                                        cloud.user != null -> "${cloud.user.name} · ${maskAccount(cloud.user.account)}"
+                                        cloud.sessionPresent -> "正在读取账号信息…"
+                                        else -> "未登录；在底部「教学云」中完成统一身份认证"
+                                    },
+                                    color = InkSoft,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (cloud.user != null) MintSoft else PaperDeep,
+                            ) {
+                                Text(
+                                    text = if (cloud.user != null) "已登录" else "未登录",
+                                    color = if (cloud.user != null) Mint else InkSoft,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "privacy") {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -229,20 +380,20 @@ fun ProfileScreen(
                         InfoRow(
                             icon = Icons.Filled.Info,
                             title = "数据来源",
-                            body = "北邮移动教务（jwglweixin.bupt.edu.cn）官方接口，与桌面教务使用同一套学号密码。",
+                            body = "北邮移动教务（空教室、个人课表数据）、网页版教务 jwgl.bupt.edu.cn（教室完整课表、最终成绩）与北邮教学云 ucloud.bupt.edu.cn（课程、作业、课件；个人课表已并入教学云）。",
                         )
                         ThinDivider()
                         InfoRow(
                             icon = Icons.Filled.DateRange,
                             title = "多日空教室与课表",
-                            body = "空教室可按日期查看未来一周；教室课程与个人课表按教学周展示，跨天后缓存自动失效。",
+                            body = "空教室可按日期查看未来一周；教室课程详情来自整栋楼课表并按教学周筛选；教学云数据缓存 10 分钟，可随时下拉刷新。",
                         )
                         ThinDivider()
                         InfoRow(
                             icon = Icons.Filled.Lock,
                             title = "本机加密保存",
                             body = if (state.rememberedLogin) {
-                                "账号密码已用 Android 系统密钥库内的 AES-256-GCM 密钥加密，密钥不可导出。"
+                                "账号密码已用 Android 系统密钥库内的 AES-256-GCM 密钥加密，教学云登录令牌也加密保存，不保存教学云密码。"
                             } else {
                                 "本次登录未保存密码，退出或关闭 App 后需要重新登录。"
                             },
@@ -251,7 +402,7 @@ fun ProfileScreen(
                         InfoRow(
                             icon = Icons.Filled.Info,
                             title = "无第三方服务器",
-                            body = "没有广告或统计 SDK，账号密码只发送给北邮官方教务接口。",
+                            body = "没有广告或统计 SDK，账号密码与教学云令牌只发送给北邮官方教务与教学云接口。",
                         )
                     }
                 }
@@ -274,7 +425,7 @@ fun ProfileScreen(
                         Spacer(Modifier.height(4.dp))
                         ProfileActionRow(
                             title = "清除本地缓存",
-                            subtitle = "清除空教室、教室课程与课表缓存；保留账号、收藏与当前登录状态",
+                            subtitle = "清除空教室、教室课程、教室完整课表、课表与成绩缓存；保留账号、收藏与登录状态",
                             actionLabel = "清除",
                             actionColor = Cobalt,
                             onClick = onClearCache,
@@ -282,7 +433,7 @@ fun ProfileScreen(
                         ThinDivider()
                         ProfileActionRow(
                             title = "退出登录",
-                            subtitle = "清除加密保存的账号密码与今日缓存",
+                            subtitle = "同时退出教学云并清除加密保存的登录状态与今日缓存",
                             actionLabel = "退出",
                             actionColor = CoralDeep,
                             onClick = { dialog = ProfileDialog.LOGOUT },
@@ -290,7 +441,7 @@ fun ProfileScreen(
                         ThinDivider()
                         ProfileActionRow(
                             title = "清除全部本地数据",
-                            subtitle = "同时移除收藏、校区偏好与登录信息",
+                            subtitle = "同时移除教学云登录状态、收藏、校区偏好与登录信息",
                             actionLabel = "清除",
                             actionColor = ErrorRed,
                             onClick = { dialog = ProfileDialog.CLEAR_ALL },
@@ -370,7 +521,7 @@ fun ProfileScreen(
             },
             text = {
                 Text(
-                    text = "将清除加密保存的账号密码和今日缓存；收藏的教室会保留。",
+                    text = "将清除加密保存的账号密码、教学云登录状态和今日缓存；收藏的教室会保留。",
                     color = InkSoft,
                     fontSize = 13.sp,
                     lineHeight = 20.sp,
@@ -407,7 +558,7 @@ fun ProfileScreen(
             },
             text = {
                 Text(
-                    text = "将移除登录信息、收藏、校区偏好和空教室缓存，操作不可撤销。",
+                    text = "将移除登录信息、教学云登录状态、收藏、校区偏好和本地缓存，操作不可撤销。",
                     color = InkSoft,
                     fontSize = 13.sp,
                     lineHeight = 20.sp,

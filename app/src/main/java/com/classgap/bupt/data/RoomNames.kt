@@ -31,6 +31,8 @@ object RoomNames {
 
         val building = buildingName.trim()
         val prefix = when {
+            building.contains("教一") || building.contains("教1") ||
+                building.contains("第一教学") -> "教1"
             building.contains("教二") || building.contains("教2") ||
                 building.contains("第二教学") -> "教2"
             building.contains("教三") || building.contains("教3") ||
@@ -58,6 +60,7 @@ object RoomNames {
         // 主楼 / 教2 等：若课表只给了 435 或 2-435 这类短名，补上楼栋前缀。
         var afterBuilding = compactRoom.removePrefix(prefix.uppercase())
         val buildingDigit = when (prefix) {
+            "教1" -> "1"
             "教2" -> "2"
             "教3" -> "3"
             "教4" -> "4"

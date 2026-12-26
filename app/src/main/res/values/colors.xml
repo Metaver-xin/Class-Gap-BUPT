@@ -5,4 +5,5 @@
     <color name="cobalt">#165DFF</color>
     <color name="cobalt_deep">#0B3BC4</color>
     <color name="ink">#111827</color>
+    <color name="notification_accent">#165DFF</color>
 </resources>
