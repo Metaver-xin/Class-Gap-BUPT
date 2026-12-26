@@ -34,7 +34,9 @@ import com.classgap.bupt.ui.LoginScreen
 import com.classgap.bupt.ui.Paper
 import com.classgap.bupt.ui.ProfileScreen
 import com.classgap.bupt.ui.RestoringScreen
+import com.classgap.bupt.ui.RoomCoursesScreen
 import com.classgap.bupt.ui.Sun
+import com.classgap.bupt.ui.TimetableScreen
 import com.classgap.bupt.ui.White
 
 class MainActivity : ComponentActivity() {
@@ -73,6 +75,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ClassGapApp(viewModel: ClassGapViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val roomCourses by viewModel.roomCourses.collectAsStateWithLifecycle()
+    val timetable by viewModel.timetable.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.notice?.id) {
@@ -151,6 +155,37 @@ fun ClassGapApp(viewModel: ClassGapViewModel) {
                             onToggleFavoritesOnly = viewModel::toggleFavoritesOnly,
                             onResetFilters = viewModel::resetFilters,
                             onToggleFavorite = viewModel::toggleFavorite,
+                            onOpenRoomCourses = viewModel::openRoomFromHome,
+                        )
+
+                        MainTab.COURSES -> RoomCoursesScreen(
+                            state = state,
+                            courseState = roomCourses,
+                            timetableState = timetable,
+                            onCampusChange = viewModel::selectCoursesCampus,
+                            onDateChange = viewModel::selectCoursesDate,
+                            onShiftWeek = viewModel::shiftCoursesWeek,
+                            onToday = viewModel::backToTodayCourses,
+                            onBuilding = viewModel::setCoursesBuilding,
+                            onQuery = viewModel::setCoursesQuery,
+                            onRefresh = viewModel::refreshCourses,
+                            onSelectRoom = { room -> viewModel.selectCourseRoom(room.id) },
+                            onCloseRoom = viewModel::closeCourseRoom,
+                            onToggleFavorite = { room ->
+                                viewModel.toggleFavoriteForCampus(roomCourses.campus, room)
+                            },
+                            onOpenTimetable = { viewModel.selectTab(MainTab.TIMETABLE) },
+                        )
+
+                        MainTab.TIMETABLE -> TimetableScreen(
+                            state = state,
+                            timetableState = timetable,
+                            onPrevWeek = { viewModel.stepTimetableWeek(-1) },
+                            onNextWeek = { viewModel.stepTimetableWeek(1) },
+                            onSelectWeek = viewModel::selectTimetableWeek,
+                            onBackToCurrentWeek = viewModel::backToCurrentWeek,
+                            onRefresh = viewModel::refreshTimetable,
+                            onOpenRoom = viewModel::openRoomFromTimetable,
                         )
 
                         MainTab.PROFILE -> ProfileScreen(

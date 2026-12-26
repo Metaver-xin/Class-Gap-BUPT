@@ -5,6 +5,7 @@ import com.classgap.bupt.data.BuptApiClient
 import com.classgap.bupt.data.Campus
 import com.classgap.bupt.data.ClassroomParser
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -66,5 +67,46 @@ class BuptApiIntegrationTest {
                 pool.shutdownNow()
             }
         }
+    }
+
+    @Test
+    fun liveCurriculumFetchAndSwitchWeek() {
+        val user = System.getenv("BUPT_TEST_USER")
+        val password = System.getenv("BUPT_TEST_PASS")
+        assumeTrue(
+            "Skipped live test: set BUPT_TEST_USER and BUPT_TEST_PASS",
+            !user.isNullOrBlank() && !password.isNullOrBlank(),
+        )
+
+        val api = BuptApiClient()
+        val token = api.login(user!!, password!!)
+        val start = System.nanoTime()
+        val modeId = api.fetchDefaultTimeMode(token)
+        val weeks = api.fetchTeachingWeeks(token)
+        val current = api.fetchCurriculum(token, "", modeId)
+        val currentMs = (System.nanoTime() - start) / 1_000_000
+        println(
+            "[live] curriculum mode=$modeId weeks=${weeks.firstOrNull()}..${weeks.lastOrNull()} " +
+                "currentWeek=${current.week} courses=${current.courses.size} ${currentMs}ms",
+        )
+        assertTrue(modeId.isNotBlank())
+        assertTrue("应返回教学周", weeks.isNotEmpty())
+        assertEquals(7, current.days.size)
+        assertTrue(current.week in 1..current.maxWeek)
+
+        val targetWeek = when {
+            weeks.contains(current.week + 1) -> current.week + 1
+            weeks.contains(current.week - 1) -> current.week - 1
+            else -> current.week
+        }
+        val switched = api.fetchCurriculum(token, targetWeek.toString(), modeId)
+        assertEquals("请求周次应覆盖服务端当前周", targetWeek, switched.week)
+        assertEquals(current.currentWeek, switched.currentWeek)
+        assertEquals(7, switched.days.size)
+        println(
+            "[live] curriculum week=$targetWeek courses=${switched.courses.size} " +
+                "days=${switched.days.first().date}..${switched.days.last().date}",
+        )
+        assertTrue(switched.courses.all { it.periods.isNotEmpty() && it.roomKey != null })
     }
 }

@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Icon
@@ -145,9 +147,9 @@ fun ClassGapBottomBar(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .height(66.dp)
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             BottomBarItem(
                 modifier = Modifier.weight(1f),
@@ -155,6 +157,20 @@ fun ClassGapBottomBar(
                 icon = Icons.Filled.Home,
                 label = "空教室",
                 onClick = { onSelect(MainTab.CLASSROOMS) },
+            )
+            BottomBarItem(
+                modifier = Modifier.weight(1f),
+                selected = selectedTab == MainTab.COURSES,
+                icon = Icons.Filled.DateRange,
+                label = "教室课程",
+                onClick = { onSelect(MainTab.COURSES) },
+            )
+            BottomBarItem(
+                modifier = Modifier.weight(1f),
+                selected = selectedTab == MainTab.TIMETABLE,
+                icon = Icons.AutoMirrored.Filled.List,
+                label = "个人课表",
+                onClick = { onSelect(MainTab.TIMETABLE) },
             )
             BottomBarItem(
                 modifier = Modifier.weight(1f),
@@ -196,14 +212,15 @@ private fun BottomBarItem(
             imageVector = icon,
             contentDescription = null,
             tint = foreground,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(18.dp),
         )
-        Spacer(Modifier.width(7.dp))
+        Spacer(Modifier.width(5.dp))
         Text(
             text = label,
             color = foreground,
-            fontSize = 13.5.sp,
+            fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
         )
     }
 }

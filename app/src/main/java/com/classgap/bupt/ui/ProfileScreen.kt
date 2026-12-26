@@ -234,8 +234,8 @@ fun ProfileScreen(
                         ThinDivider()
                         InfoRow(
                             icon = Icons.Filled.DateRange,
-                            title = "仅支持当天",
-                            body = "空教室为今日实时数据，不支持查询未来日期；跨天后缓存自动失效。",
+                            title = "多日空教室与课表",
+                            body = "空教室可按日期查看未来一周；教室课程与个人课表按教学周展示，跨天后缓存自动失效。",
                         )
                         ThinDivider()
                         InfoRow(
@@ -273,8 +273,8 @@ fun ProfileScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         ProfileActionRow(
-                            title = "清除空教室缓存",
-                            subtitle = "保留账号、收藏与当前登录状态",
+                            title = "清除本地缓存",
+                            subtitle = "清除空教室、教室课程与课表缓存；保留账号、收藏与当前登录状态",
                             actionLabel = "清除",
                             actionColor = Cobalt,
                             onClick = onClearCache,

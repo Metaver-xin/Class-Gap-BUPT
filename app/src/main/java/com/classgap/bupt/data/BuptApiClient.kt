@@ -60,6 +60,88 @@ class BuptApiClient(
         return token
     }
 
+    /** 取移动教务默认节次模式 id（kbjcmsid），随课表请求一起发送。 */
+    fun fetchDefaultTimeMode(token: String): String {
+        if (token.isBlank()) throw ApiException("登录已过期，请重新登录。", isAuthError = true)
+        val payload = requestJson(
+            path = "/bjyddx/Get_sjkbms",
+            method = "POST",
+            referer = "$origin/sjd/",
+            token = token,
+            contentType = null,
+            body = null,
+            label = "节次模式",
+        )
+        requireSuccess(payload, "节次模式")
+        val array = payload.optJSONArray("data") ?: throw ApiException("未获取到节次模式")
+        val modes = mutableListOf<Triple<String, String, String>>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            modes += Triple(
+                obj.optString("mrms").trim(),
+                obj.optString("kbjcmsmc").trim(),
+                obj.optString("kbjcmsid").trim(),
+            )
+        }
+        val chosen = modes.firstOrNull { it.first == "1" }
+            ?: modes.firstOrNull { it.second.contains("默认") }
+            ?: modes.firstOrNull { it.third.isNotEmpty() }
+        return chosen?.third?.takeIf { it.isNotBlank() }
+            ?: throw ApiException("未找到可用的节次模式")
+    }
+
+    /** 取可查询的教学周列表（接口可能包含 0 周，过滤后按升序返回）。 */
+    fun fetchTeachingWeeks(token: String): List<Int> {
+        if (token.isBlank()) throw ApiException("登录已过期，请重新登录。", isAuthError = true)
+        val payload = requestJson(
+            path = "/bjyddx/teachingWeek",
+            method = "POST",
+            referer = "$origin/sjd/",
+            token = token,
+            contentType = null,
+            body = null,
+            label = "教学周",
+        )
+        requireSuccess(payload, "教学周")
+        val array = payload.optJSONArray("data") ?: return (1..22).toList()
+        val weeks = mutableListOf<Int>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val week = obj.optString("week").toIntOrNull() ?: continue
+            if (week >= 1) weeks += week
+        }
+        return weeks.distinct().sorted().ifEmpty { (1..22).toList() }
+    }
+
+    /** week 传 "" 表示当前周；返回的 Curriculum.week 已按请求周次归一化。 */
+    fun fetchCurriculum(token: String, week: String, kbjcmsid: String): Curriculum {
+        if (token.isBlank()) throw ApiException("登录已过期，请重新登录。", isAuthError = true)
+        val path = "/bjyddx/student/curriculum?week=" + URLEncoder.encode(week, "UTF-8") +
+            "&kbjcmsid=" + URLEncoder.encode(kbjcmsid, "UTF-8")
+        val payload = requestJson(
+            path = path,
+            method = "POST",
+            referer = "$origin/sjd/",
+            token = token,
+            contentType = null,
+            body = null,
+            label = "个人课表",
+        )
+        requireSuccess(payload, "个人课表")
+        return CurriculumParser.parse(payload, week)
+    }
+
+    private fun requireSuccess(payload: JSONObject, label: String) {
+        val code = payload.opt("code")?.toString().orEmpty()
+        if (code == "1") return
+        val serverMessage = firstMessage(payload)
+        val authError = code == "401" || looksLikeSessionError(serverMessage)
+        if (authError) {
+            throw ApiException("登录状态已过期，请重新登录。", isAuthError = true)
+        }
+        throw ApiException(serverMessage.ifBlank { "${label}获取失败，请稍后重试。" })
+    }
+
     /**
      * 快速空闲教室接口（单节次）。官方 `jslx=05` 表示多媒体教室，返回字段中的
      * `classroomname` 才是展示用教室名，`classroomnumber` 是数据库编号。

@@ -94,6 +94,7 @@ fun ClassroomScreen(
     onToggleFavoritesOnly: () -> Unit,
     onResetFilters: () -> Unit,
     onToggleFavorite: (Room) -> Unit,
+    onOpenRoomCourses: (Room) -> Unit,
 ) {
     val now = state.nowMillis
     val minuteOfDay = BeijingTime.minutesOfDay(now)
@@ -322,6 +323,10 @@ fun ClassroomScreen(
             isFavorite = RoomRules.favoriteKey(state.campus.id, detailRoom.id) in state.favorites,
             onDismiss = { selectedRoomId = null },
             onToggleFavorite = { onToggleFavorite(detailRoom) },
+            onOpenRoomCourses = {
+                selectedRoomId = null
+                onOpenRoomCourses(detailRoom)
+            },
         )
     }
 }
@@ -496,7 +501,7 @@ private fun HomeHeader(
 }
 
 @Composable
-private fun CampusSegmentedSwitch(
+fun CampusSegmentedSwitch(
     selectedCampus: Campus,
     onCampusChange: (Campus) -> Unit,
 ) {
@@ -1385,6 +1390,7 @@ private fun RoomDetailSheet(
     isFavorite: Boolean,
     onDismiss: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onOpenRoomCourses: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val (badgeBg, badgeFg) = buildingColors(room.building)
@@ -1538,6 +1544,40 @@ private fun RoomDetailSheet(
                 LegendItem(Line, "今日有课")
             }
             Spacer(Modifier.height(14.dp))
+            Surface(
+                onClick = onOpenRoomCourses,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = Cobalt,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "查看教室课程安排",
+                            color = White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "逐节查看占用，并匹配本人课表的课程名",
+                            color = White.copy(alpha = 0.82f),
+                            fontSize = 10.5.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "›",
+                        color = White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             Text(
                 text = "空教室来自今日实时接口；临时调课、教室借用等请以现场及教务系统为准。",
                 color = InkSoft,
@@ -1608,7 +1648,7 @@ private fun DetailSlotCell(
 }
 
 @Composable
-private fun LegendItem(color: Color, label: String) {
+fun LegendItem(color: Color, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Dot(color, 6.dp)
         Spacer(Modifier.width(5.dp))

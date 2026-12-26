@@ -9,11 +9,15 @@ import com.classgap.bupt.data.BuptApiClient
 import com.classgap.bupt.data.Campus
 import com.classgap.bupt.data.CampusDayData
 import com.classgap.bupt.data.ClassroomParser
+import com.classgap.bupt.data.Course
+import com.classgap.bupt.data.CourseDates
+import com.classgap.bupt.data.Curriculum
 import com.classgap.bupt.data.LocalStore
 import com.classgap.bupt.data.Room
 import com.classgap.bupt.data.RoomRules
 import com.classgap.bupt.data.SecureCredentialsStore
 import com.classgap.bupt.data.SlotTimes
+import com.classgap.bupt.data.WeekdayDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,7 +37,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 enum class AppScreen { RESTORING, LOGIN, MAIN }
-enum class MainTab { CLASSROOMS, PROFILE }
+enum class MainTab { CLASSROOMS, COURSES, TIMETABLE, PROFILE }
 
 data class UiNotice(val id: Long, val message: String)
 
@@ -65,6 +69,43 @@ data class AppUiState(
     val notice: UiNotice? = null,
 )
 
+data class RoomCoursesUiState(
+    val campus: Campus = Campus.WEST,
+    val date: String = "",
+    val weekDates: List<WeekdayDate> = emptyList(),
+    val data: Map<String, CampusDayData> = emptyMap(),
+    val loadingKey: String? = null,
+    val error: String? = null,
+    val building: String? = null,
+    val query: String = "",
+    val selectedRoomId: String? = null,
+    /** 从课表跳转时按归一化教室 key 定位，等数据加载后由界面解析为具体 Room。 */
+    val pendingRoomKey: String? = null,
+) {
+    fun dataFor(campusId: String, date: String): CampusDayData? = data["$campusId|$date"]
+}
+
+data class TimetableUiState(
+    val loading: Boolean = false,
+    val modeId: String? = null,
+    val weeks: List<Int> = emptyList(),
+    val currentWeek: Int? = null,
+    val selectedWeek: Int? = null,
+    val curricula: Map<Int, Curriculum> = emptyMap(),
+    val loadingWeek: Int? = null,
+    val error: String? = null,
+    val weekError: String? = null,
+) {
+    val curriculum: Curriculum? get() = selectedWeek?.let { curricula[it] }
+    val current: Curriculum? get() = currentWeek?.let { curricula[it] }
+}
+
+private data class TimetableBootstrap(
+    val modeId: String,
+    val weeks: List<Int>,
+    val current: Curriculum,
+)
+
 class ClassGapViewModel(
     private val api: BuptApiClient,
     private val secureStore: SecureCredentialsStore,
@@ -80,6 +121,12 @@ class ClassGapViewModel(
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
+    private val _roomCourses = MutableStateFlow(RoomCoursesUiState())
+    val roomCourses: StateFlow<RoomCoursesUiState> = _roomCourses.asStateFlow()
+
+    private val _timetable = MutableStateFlow(TimetableUiState())
+    val timetable: StateFlow<TimetableUiState> = _timetable.asStateFlow()
+
     @Volatile
     private var sessionToken: String? = null
 
@@ -92,6 +139,9 @@ class ClassGapViewModel(
     private var authJob: Job? = null
     private var refreshJob: Job? = null
     private var prefetchJob: Job? = null
+    private var courseJob: Job? = null
+    private var timetableJob: Job? = null
+    private var weekJob: Job? = null
     private var noticeSequence = 0L
 
     init {
@@ -106,6 +156,11 @@ class ClassGapViewModel(
             dataByCampus = if (cached != null) mapOf(savedCampus.id to cached) else emptyMap(),
             selectedSlots = SlotTimes.defaultSelection(BeijingTime.minutesOfDay(now)),
             nowMillis = now,
+        )
+        _roomCourses.value = RoomCoursesUiState(
+            campus = savedCampus,
+            date = today,
+            weekDates = CourseDates.weekDatesFor(today, now),
         )
         restoreSession()
         startTicker()
@@ -245,6 +300,15 @@ class ClassGapViewModel(
                 val cached = withContext(Dispatchers.IO) {
                     localStore.loadCampusData(campus.id, today)
                 }
+                courseJob?.cancel(); courseJob = null
+                timetableJob?.cancel(); timetableJob = null
+                weekJob?.cancel(); weekJob = null
+                _roomCourses.value = RoomCoursesUiState(
+                    campus = campus,
+                    date = today,
+                    weekDates = CourseDates.weekDatesFor(today, now),
+                )
+                _timetable.value = TimetableUiState()
 
                 _state.update { s ->
                     s.copy(
@@ -375,6 +439,7 @@ class ClassGapViewModel(
                         nowMillis = System.currentTimeMillis(),
                     )
                 }
+                syncCoursesWithCampusData(campusId, result)
                 prefetchOtherCampus(campusId)
             } catch (error: CancellationException) {
                 throw error
@@ -399,7 +464,10 @@ class ClassGapViewModel(
         }
     }
 
-    private suspend fun fetchCampus(campusId: String): CampusDayData {
+    private suspend fun fetchCampus(
+        campusId: String,
+        requestDate: String = BeijingTime.dateString(),
+    ): CampusDayData {
         val user = sessionUser ?: throw ApiException("登录已过期，请重新登录。", isAuthError = true)
         val pass = sessionPassword ?: throw ApiException("登录已过期，请重新登录。", isAuthError = true)
         val campus = Campus.fromId(campusId)
@@ -410,7 +478,6 @@ class ClassGapViewModel(
             sessionToken = token
         }
 
-        val requestDate = BeijingTime.dateString()
         val payloads = try {
             fetchIdleSlots(token, campusId, requestDate)
         } catch (error: ApiException) {
@@ -471,6 +538,7 @@ class ClassGapViewModel(
                         s
                     }
                 }
+                syncCoursesWithCampusData(other.id, result)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -481,6 +549,9 @@ class ClassGapViewModel(
 
     private suspend fun expireSession() {
         prefetchJob?.cancel()
+        courseJob?.cancel(); courseJob = null
+        timetableJob?.cancel(); timetableJob = null
+        weekJob?.cancel(); weekJob = null
         val account = sessionUser ?: _state.value.login.userNo
         sessionToken = null
         sessionUser = null
@@ -490,6 +561,12 @@ class ClassGapViewModel(
             localStore.clearClassroomCache()
         }
         val now = System.currentTimeMillis()
+        _roomCourses.value = RoomCoursesUiState(
+            campus = _state.value.campus,
+            date = BeijingTime.dateString(now),
+            weekDates = CourseDates.weekDatesFor(BeijingTime.dateString(now), now),
+        )
+        _timetable.value = TimetableUiState()
         _state.update { s ->
             s.copy(
                 screen = AppScreen.LOGIN,
@@ -518,7 +595,9 @@ class ClassGapViewModel(
         val now = System.currentTimeMillis()
         val current = _state.value
         _state.update { it.copy(nowMillis = now) }
-        if (current.screen != AppScreen.MAIN || current.loadingCampusId != null) return
+        if (current.screen != AppScreen.MAIN) return
+        if (current.tab == MainTab.COURSES) ensureCoursesLoaded()
+        if (current.loadingCampusId != null) return
         val today = BeijingTime.dateString(now)
         val data = current.dataByCampus[current.campus.id]?.takeIf { it.date == today }
         val needsRefresh = data == null || now - data.fetchedAt > CACHE_TTL_MS
@@ -548,8 +627,21 @@ class ClassGapViewModel(
                         )
                     }
                     val latest = _state.value
-                    if (latest.screen == AppScreen.MAIN && latest.loadingCampusId == null) {
-                        loadCampus(latest.campus.id, userInitiated = false)
+                    courseJob?.cancel(); courseJob = null
+                    timetableJob?.cancel(); timetableJob = null
+                    weekJob?.cancel(); weekJob = null
+                    _roomCourses.value = RoomCoursesUiState(
+                        campus = latest.campus,
+                        date = newDate,
+                        weekDates = CourseDates.weekDatesFor(newDate, now),
+                    )
+                    _timetable.value = TimetableUiState()
+                    if (latest.screen == AppScreen.MAIN) {
+                        if (latest.loadingCampusId == null) {
+                            loadCampus(latest.campus.id, userInitiated = false)
+                        }
+                        if (latest.tab == MainTab.COURSES) ensureCoursesLoaded()
+                        if (latest.tab == MainTab.TIMETABLE) ensureTimetableLoaded()
                     }
                 } else {
                     _state.update { it.copy(nowMillis = now) }
@@ -616,7 +708,10 @@ class ClassGapViewModel(
     }
 
     fun toggleFavorite(room: Room) {
-        val campus = _state.value.campus
+        toggleFavoriteForCampus(_state.value.campus, room)
+    }
+
+    fun toggleFavoriteForCampus(campus: Campus, room: Room) {
         val key = RoomRules.favoriteKey(campus.id, room.id)
         _state.update { s ->
             val next = if (key in s.favorites) s.favorites - key else s.favorites + key
@@ -627,6 +722,12 @@ class ClassGapViewModel(
 
     fun selectTab(tab: MainTab) {
         _state.update { it.copy(tab = tab) }
+        if (_state.value.screen != AppScreen.MAIN) return
+        when (tab) {
+            MainTab.COURSES -> ensureCoursesLoaded()
+            MainTab.TIMETABLE -> ensureTimetableLoaded()
+            else -> Unit
+        }
     }
 
     fun clearCache() {
@@ -634,8 +735,19 @@ class ClassGapViewModel(
         if (current.screen != AppScreen.MAIN) return
         refreshJob?.cancel()
         prefetchJob?.cancel()
+        courseJob?.cancel(); courseJob = null
+        timetableJob?.cancel(); timetableJob = null
+        weekJob?.cancel(); weekJob = null
+        val clearedAt = System.currentTimeMillis()
+        _roomCourses.value = RoomCoursesUiState(
+            campus = _roomCourses.value.campus,
+            date = BeijingTime.dateString(clearedAt),
+            weekDates = CourseDates.weekDatesFor(BeijingTime.dateString(clearedAt), clearedAt),
+        )
+        _timetable.value = TimetableUiState()
         viewModelScope.launch {
             withContext(Dispatchers.IO) { localStore.clearClassroomCache() }
+            val now = System.currentTimeMillis()
             _state.update { s ->
                 s.copy(
                     dataByCampus = emptyMap(),
@@ -645,11 +757,16 @@ class ClassGapViewModel(
                     favoritesOnly = false,
                     loadError = null,
                     loadingCampusId = null,
-                    nowMillis = System.currentTimeMillis(),
+                    nowMillis = now,
                     notice = UiNotice(++noticeSequence, "缓存已清除，正在重新获取"),
                 )
             }
             loadCampus(_state.value.campus.id, userInitiated = false)
+            when (_state.value.tab) {
+                MainTab.COURSES -> ensureCoursesLoaded()
+                MainTab.TIMETABLE -> ensureTimetableLoaded()
+                else -> Unit
+            }
         }
     }
 
@@ -659,6 +776,9 @@ class ClassGapViewModel(
         refreshJob?.cancel()
         prefetchJob?.cancel()
         authJob?.cancel()
+        courseJob?.cancel(); courseJob = null
+        timetableJob?.cancel(); timetableJob = null
+        weekJob?.cancel(); weekJob = null
         sessionToken = null
         sessionUser = null
         sessionPassword = null
@@ -669,10 +789,17 @@ class ClassGapViewModel(
                 if (clearAll) localStore.clearAll()
             }
             val now = System.currentTimeMillis()
+            val nextCampus = if (clearAll) Campus.WEST else keepCampus
+            _roomCourses.value = RoomCoursesUiState(
+                campus = nextCampus,
+                date = BeijingTime.dateString(now),
+                weekDates = CourseDates.weekDatesFor(BeijingTime.dateString(now), now),
+            )
+            _timetable.value = TimetableUiState()
             _state.update { s ->
                 AppUiState(
                     screen = AppScreen.LOGIN,
-                    campus = if (clearAll) Campus.WEST else keepCampus,
+                    campus = nextCampus,
                     favorites = if (clearAll) emptySet() else keepFavorites,
                     selectedSlots = SlotTimes.defaultSelection(BeijingTime.minutesOfDay(now)),
                     nowMillis = now,
@@ -682,6 +809,383 @@ class ClassGapViewModel(
                     ),
                 )
             }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 教室课程（在 v1.1.0 的 14 节空闲矩阵上增加占用与本人课程名）
+    // ---------------------------------------------------------------------
+
+    /** 从空教室详情直接进入该教室的课程视图，复用已加载的数据，不重复请求。 */
+    fun openRoomFromHome(room: Room) {
+        val main = _state.value
+        val today = BeijingTime.dateString(main.nowMillis)
+        val data = main.dataByCampus[main.campus.id]?.takeIf { it.date == today }
+        val key = "${main.campus.id}|$today"
+        _roomCourses.update { s ->
+            s.copy(
+                campus = main.campus,
+                date = today,
+                weekDates = CourseDates.weekDatesFor(today, main.nowMillis),
+                data = if (data != null) s.data + (key to data) else s.data,
+                building = null,
+                query = "",
+                selectedRoomId = room.id,
+                pendingRoomKey = null,
+                error = null,
+            )
+        }
+        _state.update { it.copy(tab = MainTab.COURSES) }
+        ensureCoursesLoaded()
+    }
+
+    /** 从个人课表课程详情跳到对应教室当天安排；支持任意已查看的教学周日期。 */
+    fun openRoomFromTimetable(course: Course, dateIso: String) {
+        val roomKey = course.roomKey ?: return
+        if (dateIso.isBlank()) return
+        val campus = if (roomKey.startsWith("教学实验综合楼") || roomKey.startsWith("智慧教学楼")) {
+            Campus.SHAHE
+        } else {
+            Campus.WEST
+        }
+        val now = System.currentTimeMillis()
+        _roomCourses.update { s ->
+            s.copy(
+                campus = campus,
+                date = dateIso,
+                weekDates = CourseDates.weekDatesFor(dateIso, now),
+                building = null,
+                query = "",
+                selectedRoomId = null,
+                pendingRoomKey = roomKey,
+                error = null,
+            )
+        }
+        _state.update { it.copy(tab = MainTab.COURSES) }
+        ensureCoursesLoaded()
+    }
+
+    fun selectCoursesCampus(campus: Campus) {
+        if (_roomCourses.value.campus == campus) return
+        _roomCourses.update {
+            it.copy(
+                campus = campus,
+                building = null,
+                query = "",
+                selectedRoomId = null,
+                pendingRoomKey = null,
+                error = null,
+            )
+        }
+        ensureCoursesLoaded()
+    }
+
+    fun selectCoursesDate(date: String) {
+        if (date.isBlank()) return
+        val now = System.currentTimeMillis()
+        _roomCourses.update {
+            it.copy(
+                date = date,
+                weekDates = CourseDates.weekDatesFor(date, now),
+                building = null,
+                query = "",
+                selectedRoomId = null,
+                pendingRoomKey = null,
+                error = null,
+            )
+        }
+        ensureCoursesLoaded()
+    }
+
+    fun shiftCoursesWeek(deltaWeeks: Int) {
+        val current = _roomCourses.value
+        val base = current.date.ifBlank { BeijingTime.dateString() }
+        selectCoursesDate(CourseDates.shiftWeek(base, deltaWeeks))
+    }
+
+    fun backToTodayCourses() {
+        selectCoursesDate(BeijingTime.dateString())
+    }
+
+    fun setCoursesBuilding(building: String?) {
+        _roomCourses.update { it.copy(building = building) }
+    }
+
+    fun setCoursesQuery(query: String) {
+        _roomCourses.update { it.copy(query = query.take(30)) }
+    }
+
+    fun selectCourseRoom(roomId: String) {
+        _roomCourses.update { it.copy(selectedRoomId = roomId, pendingRoomKey = null) }
+    }
+
+    fun closeCourseRoom() {
+        _roomCourses.update { it.copy(selectedRoomId = null, pendingRoomKey = null) }
+    }
+
+    fun refreshCourses() {
+        val current = _roomCourses.value
+        if (current.date.isBlank()) return
+        loadCourseRooms(current.campus.id, current.date, force = true)
+        ensureTimetableLoaded()
+    }
+
+    fun ensureCoursesLoaded() {
+        if (_state.value.screen != AppScreen.MAIN) return
+        val now = System.currentTimeMillis()
+        val today = BeijingTime.dateString(now)
+        val before = _roomCourses.value
+        val date = before.date.ifBlank { today }
+        val weekDates = CourseDates.weekDatesFor(date, now)
+        if (before.date != date || before.weekDates != weekDates) {
+            _roomCourses.update { it.copy(date = date, weekDates = weekDates) }
+        }
+        val state = _roomCourses.value
+        val key = "${state.campus.id}|${state.date}"
+        if (state.date == today) {
+            val mainData = _state.value.dataByCampus[state.campus.id]?.takeIf { it.date == today }
+            if (mainData != null && state.data[key]?.fetchedAt != mainData.fetchedAt) {
+                _roomCourses.update { it.copy(data = it.data + (key to mainData)) }
+            }
+        }
+        val current = _roomCourses.value
+        val cached = current.data[key]
+        val fresh = cached != null && now - cached.fetchedAt <= CACHE_TTL_MS
+        if ((cached == null || !fresh) && current.loadingKey != key) {
+            loadCourseRooms(current.campus.id, current.date, force = false)
+        }
+        // 课表数据用于叠加「本人的课程名」；后台加载，不阻塞教室列表。
+        ensureTimetableLoaded()
+    }
+
+    private fun loadCourseRooms(campusId: String, date: String, force: Boolean) {
+        if (_state.value.screen != AppScreen.MAIN) return
+        val key = "$campusId|$date"
+        if (!force) {
+            val cached = _roomCourses.value.data[key]
+            if (cached != null && System.currentTimeMillis() - cached.fetchedAt <= CACHE_TTL_MS) return
+        }
+        courseJob?.cancel()
+        _roomCourses.update { s ->
+            s.copy(
+                loadingKey = key,
+                error = if (s.campus.id == campusId && s.date == date) null else s.error,
+            )
+        }
+        courseJob = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { fetchCampus(campusId, date) }
+                val now = System.currentTimeMillis()
+                if (date == BeijingTime.dateString(now)) {
+                    withContext(Dispatchers.IO) { localStore.saveCampusData(result) }
+                    _state.update { s ->
+                        if (s.screen == AppScreen.MAIN) {
+                            s.copy(dataByCampus = s.dataByCampus + (campusId to result), nowMillis = now)
+                        } else {
+                            s
+                        }
+                    }
+                }
+                _roomCourses.update { s ->
+                    s.copy(
+                        data = s.data + (key to result),
+                        loadingKey = if (s.loadingKey == key) null else s.loadingKey,
+                        error = if (s.campus.id == campusId && s.date == date) null else s.error,
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (error is ApiException && error.isAuthError) {
+                    expireSession()
+                    return@launch
+                }
+                val message = friendlyMessage(error)
+                _roomCourses.update { s ->
+                    if (s.campus.id == campusId && s.date == date) {
+                        s.copy(
+                            loadingKey = if (s.loadingKey == key) null else s.loadingKey,
+                            error = message,
+                        )
+                    } else {
+                        s.copy(loadingKey = if (s.loadingKey == key) null else s.loadingKey)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun syncCoursesWithCampusData(campusId: String, result: CampusDayData) {
+        val today = BeijingTime.dateString()
+        if (result.date != today) return
+        val key = "$campusId|$today"
+        _roomCourses.update { s ->
+            if (s.date != today) return@update s
+            s.copy(
+                data = s.data + (key to result),
+                loadingKey = if (s.loadingKey == key) null else s.loadingKey,
+                error = if (s.campus.id == campusId && s.date == today) null else s.error,
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 个人课表
+    // ---------------------------------------------------------------------
+
+    fun ensureTimetableLoaded() {
+        if (_state.value.screen != AppScreen.MAIN) return
+        val ts = _timetable.value
+        if (ts.loading || ts.currentWeek != null) return
+        bootstrapTimetable()
+    }
+
+    private fun bootstrapTimetable() {
+        val ts = _timetable.value
+        if (ts.loading) return
+        timetableJob?.cancel()
+        _timetable.update { it.copy(loading = true, error = null, weekError = null) }
+        timetableJob = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    runWithSession { token ->
+                        val modeId = api.fetchDefaultTimeMode(token)
+                        val weeks = api.fetchTeachingWeeks(token)
+                        val current = api.fetchCurriculum(token, "", modeId)
+                        TimetableBootstrap(modeId, weeks, current)
+                    }
+                }
+                _timetable.update { s ->
+                    s.copy(
+                        loading = false,
+                        modeId = result.modeId,
+                        weeks = result.weeks,
+                        currentWeek = result.current.currentWeek,
+                        selectedWeek = result.current.week,
+                        curricula = s.curricula + (result.current.week to result.current),
+                        loadingWeek = null,
+                        error = null,
+                        weekError = null,
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (error is ApiException && error.isAuthError) {
+                    expireSession()
+                    return@launch
+                }
+                val message = friendlyMessage(error)
+                _timetable.update { s ->
+                    if (s.currentWeek == null) s.copy(loading = false, error = message) else s
+                }
+            }
+        }
+    }
+
+    fun refreshTimetable() {
+        val ts = _timetable.value
+        if (ts.loading) return
+        val modeId = ts.modeId
+        val week = ts.selectedWeek ?: ts.currentWeek
+        if (modeId != null && week != null) {
+            _timetable.update { it.copy(curricula = it.curricula - week, weekError = null, error = null) }
+            loadTimetableWeek(week)
+        } else {
+            _timetable.update { it.copy(error = null) }
+            bootstrapTimetable()
+        }
+    }
+
+    fun selectTimetableWeek(week: Int) {
+        val ts = _timetable.value
+        if (ts.currentWeek == null) {
+            ensureTimetableLoaded()
+            return
+        }
+        val minWeek = ts.weeks.minOrNull() ?: 1
+        val maxWeek = ts.weeks.maxOrNull() ?: (ts.curriculum?.maxWeek ?: 22)
+        val target = week.coerceIn(minWeek, maxWeek)
+        if (target == ts.selectedWeek && ts.curricula[target] != null) return
+        val cached = ts.curricula[target]
+        if (cached != null) {
+            weekJob?.cancel(); weekJob = null
+            _timetable.update { it.copy(selectedWeek = target, loadingWeek = null, weekError = null) }
+            return
+        }
+        loadTimetableWeek(target)
+    }
+
+    fun stepTimetableWeek(delta: Int) {
+        val ts = _timetable.value
+        val base = ts.selectedWeek ?: ts.currentWeek ?: return
+        selectTimetableWeek(base + delta)
+    }
+
+    fun backToCurrentWeek() {
+        val current = _timetable.value.currentWeek ?: return
+        selectTimetableWeek(current)
+    }
+
+    private fun loadTimetableWeek(week: Int) {
+        val modeId = _timetable.value.modeId
+        if (modeId == null) {
+            bootstrapTimetable()
+            return
+        }
+        weekJob?.cancel()
+        _timetable.update { it.copy(selectedWeek = week, loadingWeek = week, weekError = null) }
+        weekJob = viewModelScope.launch {
+            try {
+                val curriculum = withContext(Dispatchers.IO) {
+                    runWithSession { token -> api.fetchCurriculum(token, week.toString(), modeId) }
+                }
+                _timetable.update { s ->
+                    val updated = s.curricula + (week to curriculum)
+                    if (s.selectedWeek == week && s.loadingWeek == week) {
+                        s.copy(curricula = updated, loadingWeek = null, weekError = null)
+                    } else {
+                        s.copy(
+                            curricula = updated,
+                            loadingWeek = if (s.loadingWeek == week) null else s.loadingWeek,
+                        )
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (error is ApiException && error.isAuthError) {
+                    expireSession()
+                    return@launch
+                }
+                val message = friendlyMessage(error)
+                _timetable.update { s ->
+                    if (s.selectedWeek == week && s.loadingWeek == week) {
+                        s.copy(loadingWeek = null, weekError = message)
+                    } else {
+                        s.copy(loadingWeek = if (s.loadingWeek == week) null else s.loadingWeek)
+                    }
+                }
+            }
+        }
+    }
+
+    /** 用现有账号密码换取/刷新 token；鉴权失效时重登一次再重试。 */
+    private fun <T> runWithSession(block: (String) -> T): T {
+        val user = sessionUser ?: throw ApiException("登录已过期，请重新登录。", isAuthError = true)
+        val pass = sessionPassword ?: throw ApiException("登录已过期，请重新登录。", isAuthError = true)
+        var token = sessionToken
+        if (token.isNullOrBlank()) {
+            token = api.login(user, pass)
+            sessionToken = token
+        }
+        return try {
+            block(token)
+        } catch (error: ApiException) {
+            if (!error.isAuthError) throw error
+            val refreshed = api.login(user, pass)
+            sessionToken = refreshed
+            block(refreshed)
         }
     }
 
