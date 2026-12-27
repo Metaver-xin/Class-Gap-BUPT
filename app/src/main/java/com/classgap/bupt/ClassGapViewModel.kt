@@ -14,10 +14,14 @@ import com.classgap.bupt.data.CloudAssignment
 import com.classgap.bupt.data.CloudAssignmentRules
 import com.classgap.bupt.data.CloudAttachment
 import com.classgap.bupt.data.CloudAuthException
+import com.classgap.bupt.data.CloudManualLoginRequiredException
+import com.classgap.bupt.data.CloudPasswordRejectedException
 import com.classgap.bupt.data.CloudPreviewInfo
+import com.classgap.bupt.data.CloudSession
 import com.classgap.bupt.data.CloudUser
 import com.classgap.bupt.data.Course
 import com.classgap.bupt.data.CourseDates
+import com.classgap.bupt.data.Credentials
 import com.classgap.bupt.data.Curriculum
 import com.classgap.bupt.data.JwglGrades
 import com.classgap.bupt.data.JwglWebClient
@@ -27,6 +31,7 @@ import com.classgap.bupt.data.RoomRules
 import com.classgap.bupt.data.RoomTimetableCatalog
 import com.classgap.bupt.data.SecureCredentialsStore
 import com.classgap.bupt.data.SlotTimes
+import com.classgap.bupt.data.UCloudAuthClient
 import com.classgap.bupt.data.UCloudClient
 import com.classgap.bupt.data.WeekdayDate
 import kotlinx.coroutines.CancellationException
@@ -171,10 +176,16 @@ class ClassGapViewModel(
     private var noticeSequence = 0L
 
     private val jwglWebClient = JwglWebClient()
+    private val cloudAuthClient = UCloudAuthClient()
     @Volatile
     private var cloudClient: UCloudClient? = null
     @Volatile
     private var cloudCookies: Map<String, String> = emptyMap()
+    @Volatile
+    private var savedCloudCredentials: Credentials? = null
+    @Volatile
+    private var cloudRecoveryError: String? = null
+    private var cloudAutoLoginJob: Job? = null
     private var cloudJob: Job? = null
     private var cloudCourseJob: Job? = null
     private var cloudAssignmentJob: Job? = null
@@ -201,7 +212,10 @@ class ClassGapViewModel(
             date = today,
             weekDates = CourseDates.weekDatesFor(today, now),
         )
-        _cloud.value = CloudUiState(reminderEnabled = localStore.assignmentReminderEnabled())
+        _cloud.value = CloudUiState(
+            reminderEnabled = localStore.assignmentReminderEnabled(),
+            autoLoginEnabled = localStore.cloudAutoLoginEnabled(),
+        )
         restoreCloudSession()
         restoreSession()
         startTicker()
@@ -209,11 +223,21 @@ class ClassGapViewModel(
 
     private fun restoreCloudSession() {
         viewModelScope.launch {
-            val raw = withContext(Dispatchers.IO) { secureStore.loadCloudCookies() }
+            val (raw, credentials) = withContext(Dispatchers.IO) {
+                secureStore.loadCloudCookies() to secureStore.loadCloudCredentials()
+            }
+            savedCloudCredentials = credentials
+            val autoLogin = localStore.cloudAutoLoginEnabled()
             val cookies = UCloudClient.deserializeCookies(raw)
+            _cloud.update {
+                it.copy(
+                    autoLoginEnabled = autoLogin,
+                    savedCloudAccount = credentials?.userNo,
+                )
+            }
             if (cookies[UCloudClient.TOKEN_KEY].isNullOrBlank()) return@launch
             cloudCookies = cookies
-            cloudClient = runCatching { UCloudClient(cookies) }.getOrNull()
+            cloudClient = buildCloudClient(cookies)
             _cloud.update { it.copy(sessionPresent = true) }
             if (_state.value.screen == AppScreen.MAIN) maybeRefreshCloudForReminder()
         }
@@ -344,6 +368,8 @@ class ClassGapViewModel(
                     withContext(Dispatchers.IO) { secureStore.save(userNo, password) }
                 } else {
                     withContext(Dispatchers.IO) { secureStore.clear() }
+                    savedCloudCredentials = null
+                    cloudRecoveryError = null
                     false
                 }
 
@@ -364,7 +390,14 @@ class ClassGapViewModel(
                 _timetable.value = TimetableUiState()
                 if (!fromRestore) {
                     // 新的账号登录：清空上一个账号的网页教务 / 教学云 / 教室课表会话。
-                    resetCloudState(clearStoredCookies = true)
+                    // 若教学云加密保存的账号与当前教务账号不同，也一并清除，避免跨账号自动登录。
+                    val savedCloudAccount = savedCloudCredentials?.userNo
+                    val differentCloudAccount = savedCloudAccount != null &&
+                        !savedCloudAccount.equals(userNo, ignoreCase = true)
+                    resetCloudState(
+                        clearStoredCookies = true,
+                        clearSavedCredentials = differentCloudAccount,
+                    )
                     jwglWebClient.clearSession()
                     clearRoomTimetableState()
                 }
@@ -1352,26 +1385,87 @@ class ClassGapViewModel(
     }
 
     fun logoutCloud() {
-        resetCloudState(clearStoredCookies = true)
+        resetCloudState(clearStoredCookies = true, clearSavedCredentials = true)
         appContext?.let { AssignmentNotifier.cancel(it) }
-        _state.update { it.copy(notice = UiNotice(++noticeSequence, "已退出教学云")) }
+        _state.update { it.copy(notice = UiNotice(++noticeSequence, "已退出教学云，并清除保存的账号密码")) }
     }
 
     /** 教学云可见 WebView 完成 CAS 登录后，从 CookieManager 取到的 iClass-* Cookie。 */
-    fun onCloudLoginCookies(rawCookie: String) {
-        val parsed = UCloudClient.parseCookieString(rawCookie)
-        val keep = parsed.filterKeys {
-            it.startsWith("iClass-") || it == "token" || it == "refresh_token"
-        }
+    fun onCloudLoginCookies(
+        rawCookie: String,
+        username: String? = null,
+        password: String? = null,
+    ) {
+        val keep = UCloudClient.canonicalizeCookies(UCloudClient.parseCookieString(rawCookie))
         if (keep[UCloudClient.TOKEN_KEY].isNullOrBlank()) return
+        cloudAutoLoginJob?.cancel(); cloudAutoLoginJob = null
         cloudCookies = keep
-        cloudClient = runCatching { UCloudClient(keep) }.getOrNull()
-        _cloud.update { it.copy(sessionPresent = true, loginVisible = false, error = null) }
+        cloudClient = buildCloudClient(keep)
+        cloudRecoveryError = null
+        _cloud.update {
+            it.copy(
+                sessionPresent = true,
+                loginVisible = false,
+                error = null,
+                autoLoginRunning = false,
+                autoLoginEnabled = localStore.cloudAutoLoginEnabled(),
+            )
+        }
         viewModelScope.launch {
             val raw = UCloudClient.serializeCookies(keep)
             withContext(Dispatchers.IO) { secureStore.saveCloudCookies(raw) }
         }
+        if (!username.isNullOrBlank() && !password.isNullOrBlank()) {
+            saveCloudCredentialsInternal(username, password)
+        }
         refreshCloudInternal(silent = false)
+    }
+
+    fun toggleCloudAutoLogin(enabled: Boolean) {
+        localStore.setCloudAutoLoginEnabled(enabled)
+        if (!enabled) {
+            cloudAutoLoginJob?.cancel(); cloudAutoLoginJob = null
+            savedCloudCredentials = null
+            cloudRecoveryError = null
+            _cloud.update {
+                it.copy(
+                    autoLoginEnabled = false,
+                    savedCloudAccount = null,
+                    autoLoginRunning = false,
+                    loading = false,
+                )
+            }
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) { secureStore.clearCloudCredentials() }
+            }
+            _state.update {
+                it.copy(notice = UiNotice(++noticeSequence, "已关闭教学云自动登录，并清除已保存的账号密码"))
+            }
+        } else {
+            _cloud.update { it.copy(autoLoginEnabled = true) }
+            _state.update {
+                it.copy(notice = UiNotice(++noticeSequence, "已开启教学云自动登录，登录一次后生效"))
+            }
+        }
+    }
+
+    fun clearCloudCredentials() {
+        cloudAutoLoginJob?.cancel(); cloudAutoLoginJob = null
+        savedCloudCredentials = null
+        cloudRecoveryError = null
+        _cloud.update {
+            it.copy(
+                savedCloudAccount = null,
+                autoLoginRunning = false,
+                loading = false,
+            )
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { secureStore.clearCloudCredentials() }
+        }
+        _state.update {
+            it.copy(notice = UiNotice(++noticeSequence, "已清除保存的教学云账号密码"))
+        }
     }
 
     fun selectCloudTab(tab: CloudTab) {
@@ -1409,7 +1503,12 @@ class ClassGapViewModel(
     fun ensureCloudLoaded() {
         if (_state.value.screen != AppScreen.MAIN) return
         val current = _cloud.value
-        if (!current.sessionPresent) return
+        if (!current.sessionPresent) {
+            if (current.autoLoginEnabled && current.savedCloudAccount != null) {
+                autoLoginCloudInternal()
+            }
+            return
+        }
         if (current.user == null && !current.loading) {
             refreshCloudInternal(silent = false)
         } else if (current.tab == CloudTab.GRADES) {
@@ -1421,10 +1520,60 @@ class ClassGapViewModel(
         if (_state.value.screen != AppScreen.MAIN) return
         val current = _cloud.value
         if (!current.sessionPresent) {
-            openCloudLogin()
+            if (current.autoLoginEnabled && (savedCloudCredentials != null || current.savedCloudAccount != null)) {
+                autoLoginCloudInternal()
+            } else {
+                openCloudLogin()
+            }
             return
         }
         refreshCloudInternal(silent = current.user != null)
+    }
+
+    /** 无有效教学云会话时，用加密保存的账号密码静默走一次原生 CAS 登录。 */
+    private fun autoLoginCloudInternal() {
+        if (_state.value.screen != AppScreen.MAIN) return
+        if (cloudAutoLoginJob?.isActive == true) return
+        if (_cloud.value.sessionPresent) return
+        if (!localStore.cloudAutoLoginEnabled()) return
+        if (savedCloudCredentials == null) return
+        cloudAutoLoginJob?.cancel()
+        _cloud.update {
+            it.copy(
+                autoLoginRunning = true,
+                loading = true,
+                error = null,
+                autoLoginEnabled = localStore.cloudAutoLoginEnabled(),
+                savedCloudAccount = savedCloudCredentials?.userNo,
+            )
+        }
+        cloudAutoLoginJob = viewModelScope.launch {
+            val cookies = withContext(Dispatchers.IO) { recoverCloudSessionBlocking() }
+            if (cookies != null && !cookies[UCloudClient.TOKEN_KEY].isNullOrBlank()) {
+                cloudCookies = cookies
+                cloudClient = buildCloudClient(cookies)
+                _cloud.update {
+                    it.copy(
+                        sessionPresent = true,
+                        autoLoginRunning = false,
+                        error = null,
+                        savedCloudAccount = savedCloudCredentials?.userNo,
+                    )
+                }
+                refreshCloudInternal(silent = false)
+            } else {
+                val message = cloudRecoveryError ?: "自动登录教学云失败，请重新登录一次。"
+                _cloud.update {
+                    it.copy(
+                        sessionPresent = false,
+                        autoLoginRunning = false,
+                        loading = false,
+                        error = message,
+                        savedCloudAccount = savedCloudCredentials?.userNo,
+                    )
+                }
+            }
+        }
     }
 
     private fun maybeRefreshCloudForReminder() {
@@ -1440,12 +1589,116 @@ class ClassGapViewModel(
         refreshCloudInternal(silent = true)
     }
 
+    private fun buildCloudClient(cookies: Map<String, String>): UCloudClient {
+        return UCloudClient(
+            cookies = cookies,
+            authRefresher = { recoverCloudSessionBlocking() },
+            onSessionUpdated = { updated ->
+                cloudCookies = updated
+                _cloud.update { it.copy(sessionPresent = true) }
+            },
+        )
+    }
+
+    private fun buildCloudSessionCookies(
+        session: CloudSession,
+        identityOverride: String? = null,
+    ): Map<String, String> {
+        return UCloudClient.canonicalizeCookies(
+            mapOf(
+                UCloudClient.TOKEN_KEY to session.accessToken,
+                UCloudClient.REFRESH_KEY to session.refreshToken,
+                UCloudClient.IDENTITY_KEY to (
+                    identityOverride?.takeIf { it.isNotBlank() } ?: session.identity
+                    ),
+                UCloudClient.EXPIRES_KEY to session.expiresAtMillis.toString(),
+            ),
+        )
+    }
+
+    /**
+     * 在后台线程恢复教学云会话：
+     * 1) 先用 refresh_token 续期（无需账号密码）；
+     * 2) 续期失败且开启自动登录时，用加密保存的账号密码原生 CAS 重登。
+     */
+    @Synchronized
+    private fun recoverCloudSessionBlocking(): Map<String, String>? {
+        val current = cloudCookies
+        val refreshToken = UCloudClient.refreshTokenOf(current)
+        if (!refreshToken.isNullOrBlank()) {
+            val refreshed = runCatching { cloudAuthClient.refresh(refreshToken) }.getOrNull()
+            if (refreshed != null) {
+                val cookies = buildCloudSessionCookies(
+                    session = refreshed,
+                    identityOverride = current[UCloudClient.IDENTITY_KEY],
+                )
+                cloudCookies = cookies
+                cloudRecoveryError = null
+                runCatching { secureStore.saveCloudCookies(UCloudClient.serializeCookies(cookies)) }
+                return cookies
+            }
+        }
+        if (!localStore.cloudAutoLoginEnabled()) {
+            cloudRecoveryError = null
+            return null
+        }
+        val creds = savedCloudCredentials
+            ?: runCatching { secureStore.loadCloudCredentials() }.getOrNull()
+        if (creds == null) {
+            cloudRecoveryError = null
+            return null
+        }
+        savedCloudCredentials = creds
+        return try {
+            val session = cloudAuthClient.login(creds.userNo, creds.password)
+            val cookies = buildCloudSessionCookies(session)
+            cloudCookies = cookies
+            cloudRecoveryError = null
+            runCatching { secureStore.saveCloudCookies(UCloudClient.serializeCookies(cookies)) }
+            cookies
+        } catch (error: CloudPasswordRejectedException) {
+            savedCloudCredentials = null
+            runCatching { secureStore.clearCloudCredentials() }
+            cloudRecoveryError = "教学云保存的账号密码已失效，请重新登录。"
+            null
+        } catch (error: CloudManualLoginRequiredException) {
+            cloudRecoveryError = error.message ?: "教学云自动登录需要验证码，请手动登录一次。"
+            null
+        } catch (error: CloudAuthException) {
+            cloudRecoveryError = error.message ?: "自动登录教学云失败，请检查网络后重试。"
+            null
+        } catch (_: Exception) {
+            cloudRecoveryError = "自动登录教学云失败，请稍后重试。"
+            null
+        }
+    }
+
+    private fun saveCloudCredentialsInternal(username: String, password: String) {
+        val user = username.trim()
+        val pass = password.trim()
+        if (user.isBlank() || pass.isBlank()) return
+        if (!localStore.cloudAutoLoginEnabled()) return
+        savedCloudCredentials = Credentials(user, pass)
+        cloudRecoveryError = null
+        _cloud.update { it.copy(savedCloudAccount = user, autoLoginEnabled = true) }
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) { secureStore.saveCloudCredentials(user, pass) }
+            if (!saved) {
+                savedCloudCredentials = null
+                _cloud.update { it.copy(savedCloudAccount = null) }
+                _state.update {
+                    it.copy(notice = UiNotice(++noticeSequence, "系统密钥库暂时不可用，教学云账号密码未保存"))
+                }
+            }
+        }
+    }
+
     private fun ensureCloudClient(): UCloudClient {
         cloudClient?.let { return it }
         if (cloudCookies[UCloudClient.TOKEN_KEY].isNullOrBlank()) {
             throw CloudAuthException("教学云尚未登录。")
         }
-        return UCloudClient(cloudCookies).also { cloudClient = it }
+        return buildCloudClient(cloudCookies).also { cloudClient = it }
     }
 
     private fun refreshCloudInternal(silent: Boolean) {
@@ -1530,26 +1783,46 @@ class ClassGapViewModel(
     private fun clearCloudSession(message: String) {
         val reminder = _cloud.value.reminderEnabled
         val tab = _cloud.value.tab
+        val recoveryMessage = cloudRecoveryError
+        cloudRecoveryError = null
+        cloudAutoLoginJob?.cancel(); cloudAutoLoginJob = null
         cloudClient = null
         cloudCookies = emptyMap()
         _cloud.value = CloudUiState(
             reminderEnabled = reminder,
             tab = tab,
-            error = message,
+            error = recoveryMessage ?: message,
+            autoLoginEnabled = localStore.cloudAutoLoginEnabled(),
+            savedCloudAccount = savedCloudCredentials?.userNo,
         )
         viewModelScope.launch {
             withContext(Dispatchers.IO) { secureStore.clearCloudCookies() }
         }
     }
 
-    private fun resetCloudState(clearStoredCookies: Boolean) {
+    private fun resetCloudState(
+        clearStoredCookies: Boolean,
+        clearSavedCredentials: Boolean = false,
+    ) {
         cloudJob?.cancel(); cloudJob = null
         cloudCourseJob?.cancel(); cloudCourseJob = null
         cloudAssignmentJob?.cancel(); cloudAssignmentJob = null
         cloudPreviewJob?.cancel(); cloudPreviewJob = null
+        cloudAutoLoginJob?.cancel(); cloudAutoLoginJob = null
+        if (clearSavedCredentials) {
+            savedCloudCredentials = null
+            cloudRecoveryError = null
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) { secureStore.clearCloudCredentials() }
+            }
+        }
         cloudClient = null
         cloudCookies = emptyMap()
-        _cloud.value = CloudUiState(reminderEnabled = localStore.assignmentReminderEnabled())
+        _cloud.value = CloudUiState(
+            reminderEnabled = localStore.assignmentReminderEnabled(),
+            autoLoginEnabled = localStore.cloudAutoLoginEnabled(),
+            savedCloudAccount = if (clearSavedCredentials) null else savedCloudCredentials?.userNo,
+        )
         if (clearStoredCookies) {
             viewModelScope.launch {
                 withContext(Dispatchers.IO) { secureStore.clearCloudCookies() }

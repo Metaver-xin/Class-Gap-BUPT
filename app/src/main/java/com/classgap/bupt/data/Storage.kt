@@ -79,8 +79,50 @@ class SecureCredentialsStore(context: Context) {
     }
 
     @Synchronized
+    fun saveCloudCredentials(userNo: String, password: String): Boolean {
+        if (userNo.isBlank() || password.isEmpty()) return false
+        return try {
+            val encryptedUser = encrypt(userNo.trim())
+            val encryptedPassword = encrypt(password)
+            prefs.edit()
+                .putString(KEY_CLOUD_USER, encryptedUser)
+                .putString(KEY_CLOUD_PASSWORD, encryptedPassword)
+                .commit()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Synchronized
+    fun loadCloudCredentials(): Credentials? {
+        val encryptedUser = prefs.getString(KEY_CLOUD_USER, null) ?: return null
+        val encryptedPassword = prefs.getString(KEY_CLOUD_PASSWORD, null) ?: run {
+            clearCloudCredentials()
+            return null
+        }
+        val user = decrypt(encryptedUser)
+        val password = decrypt(encryptedPassword)
+        if (user.isNullOrEmpty() || password.isNullOrEmpty()) {
+            clearCloudCredentials()
+            return null
+        }
+        return Credentials(user, password)
+    }
+
+    @Synchronized
+    fun clearCloudCredentials() {
+        prefs.edit().remove(KEY_CLOUD_USER).remove(KEY_CLOUD_PASSWORD).commit()
+    }
+
+    @Synchronized
     fun clear() {
-        prefs.edit().remove(KEY_USER).remove(KEY_PASSWORD).remove(KEY_CLOUD_COOKIES).commit()
+        prefs.edit()
+            .remove(KEY_USER)
+            .remove(KEY_PASSWORD)
+            .remove(KEY_CLOUD_COOKIES)
+            .remove(KEY_CLOUD_USER)
+            .remove(KEY_CLOUD_PASSWORD)
+            .commit()
     }
 
     private fun encrypt(plain: String): String {
@@ -130,6 +172,8 @@ class SecureCredentialsStore(context: Context) {
         const val KEY_USER = "encrypted_user"
         const val KEY_PASSWORD = "encrypted_password"
         const val KEY_CLOUD_COOKIES = "encrypted_cloud_cookies"
+        const val KEY_CLOUD_USER = "encrypted_cloud_user"
+        const val KEY_CLOUD_PASSWORD = "encrypted_cloud_password"
         const val KEY_ALIAS = "classgap_credentials_aes_key"
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -223,6 +267,12 @@ class LocalStore(context: Context) {
         prefs.edit().putBoolean(KEY_REMINDER_ENABLED, enabled).apply()
     }
 
+    fun cloudAutoLoginEnabled(): Boolean = prefs.getBoolean(KEY_CLOUD_AUTO_LOGIN, true)
+
+    fun setCloudAutoLoginEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CLOUD_AUTO_LOGIN, enabled).apply()
+    }
+
     fun lastReminderSignature(): String? = prefs.getString(KEY_REMINDER_SIGNATURE, null)
 
     fun lastReminderAt(): Long = prefs.getLong(KEY_REMINDER_AT, 0L)
@@ -254,6 +304,7 @@ class LocalStore(context: Context) {
         const val KEY_LAST_CAMPUS = "last_campus_id"
         const val DATA_PREFIX = "classrooms_"
         const val KEY_REMINDER_ENABLED = "assignment_reminder_enabled"
+        const val KEY_CLOUD_AUTO_LOGIN = "cloud_auto_login"
         const val KEY_REMINDER_SIGNATURE = "assignment_reminder_signature"
         const val KEY_REMINDER_AT = "assignment_reminder_at"
     }

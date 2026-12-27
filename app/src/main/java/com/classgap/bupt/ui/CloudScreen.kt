@@ -82,7 +82,7 @@ fun CloudScreen(
     onRefresh: () -> Unit,
     onOpenLogin: () -> Unit,
     onDismissLogin: () -> Unit,
-    onLoginSuccess: (String) -> Unit,
+    onLoginSuccess: (String, String?, String?) -> Unit,
     onLogoutCloud: () -> Unit,
     onSelectTab: (CloudTab) -> Unit,
     onOpenCourse: (String) -> Unit,
@@ -236,6 +236,10 @@ private fun CloudHome(
                 onOpenRoom = onOpenRoom,
                 embedded = true,
             )
+
+            state.autoLoginRunning -> {
+                CloudLoadingCard(text = "正在使用已保存账号自动登录教学云…")
+            }
 
             !state.sessionPresent -> Column(
                 modifier = Modifier
@@ -412,14 +416,22 @@ private fun CloudHomeHeader(
                         Spacer(Modifier.width(11.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (state.sessionPresent) "正在连接 · 北邮教学云" else "未登录 · 北邮教学云",
+                                text = when {
+                                    state.autoLoginRunning -> "正在自动登录 · 北邮教学云"
+                                    state.sessionPresent -> "正在连接 · 北邮教学云"
+                                    else -> "未登录 · 北邮教学云"
+                                },
                                 color = White,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = if (state.sessionPresent) "正在读取账号信息…" else "登录后同步课程、作业、课件与成绩",
+                                text = when {
+                                    state.autoLoginRunning -> "使用本机加密保存的账号恢复登录…"
+                                    state.sessionPresent -> "正在读取账号信息…"
+                                    else -> "登录后同步课程、作业、课件与成绩"
+                                },
                                 color = White.copy(alpha = 0.72f),
                                 fontSize = 11.5.sp,
                             )
@@ -556,7 +568,7 @@ private fun CloudLoginPromptCard(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "账号密码仅在官方登录页面输入，本应用不读取、不保存教学云密码。",
+                text = "账号密码只提交给 auth.bupt.edu.cn；开启「教学云自动登录」后会用 Android 系统密钥库 AES-256-GCM 加密保存，登录过期自动续期或重登。",
                 color = InkMuted,
                 fontSize = 10.5.sp,
                 lineHeight = 15.sp,

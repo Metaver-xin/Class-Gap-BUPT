@@ -65,6 +65,8 @@ fun ProfileScreen(
     notificationPermissionGranted: Boolean,
     onToggleReminder: (Boolean) -> Unit,
     onRequestNotificationPermission: () -> Unit,
+    onToggleCloudAutoLogin: (Boolean) -> Unit,
+    onClearCloudCredentials: () -> Unit,
     onClearCache: () -> Unit,
     onLogout: () -> Unit,
     onClearAll: () -> Unit,
@@ -337,7 +339,10 @@ fun ProfileScreen(
                                 Text(
                                     text = when {
                                         cloud.user != null -> "${cloud.user.name} · ${maskAccount(cloud.user.account)}"
+                                        cloud.autoLoginRunning -> "正在使用已保存账号自动登录…"
                                         cloud.sessionPresent -> "正在读取账号信息…"
+                                        cloud.savedCloudAccount != null ->
+                                            "未登录；已保存账号 ${maskAccount(cloud.savedCloudAccount)}，进入教学云时自动登录"
                                         else -> "未登录；在底部「教学云」中完成统一身份认证"
                                     },
                                     color = InkSoft,
@@ -357,6 +362,77 @@ fun ProfileScreen(
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                 )
                             }
+                        }
+                        ThinDivider()
+                        Row(
+                            modifier = Modifier.padding(top = 11.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(CobaltSoft),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = Cobalt,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "教学云自动登录",
+                                    color = Ink,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = when {
+                                        !cloud.autoLoginEnabled ->
+                                            "已关闭；不会保存教学云账号密码，过期后需手动登录"
+                                        cloud.autoLoginRunning ->
+                                            "已开启 · 正在自动登录…"
+                                        cloud.savedCloudAccount != null ->
+                                            "已开启 · 已加密保存 ${maskAccount(cloud.savedCloudAccount)}，过期自动续期或重登"
+                                        else ->
+                                            "已开启；完成一次统一身份认证登录后自动加密保存账号密码"
+                                    },
+                                    color = InkSoft,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                )
+                                if (cloud.autoLoginEnabled && cloud.savedCloudAccount != null) {
+                                    Text(
+                                        text = "清除已保存的账号密码",
+                                        color = CoralDeep,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .padding(top = 6.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(CoralSoft)
+                                            .clickable(onClick = onClearCloudCredentials)
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = cloud.autoLoginEnabled,
+                                onCheckedChange = onToggleCloudAutoLogin,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = White,
+                                    checkedTrackColor = Cobalt,
+                                    uncheckedThumbColor = White,
+                                    uncheckedTrackColor = InkMuted.copy(alpha = 0.5f),
+                                    uncheckedBorderColor = Color.Transparent,
+                                ),
+                            )
                         }
                     }
                 }
@@ -392,10 +468,13 @@ fun ProfileScreen(
                         InfoRow(
                             icon = Icons.Filled.Lock,
                             title = "本机加密保存",
-                            body = if (state.rememberedLogin) {
-                                "账号密码已用 Android 系统密钥库内的 AES-256-GCM 密钥加密，教学云登录令牌也加密保存，不保存教学云密码。"
-                            } else {
-                                "本次登录未保存密码，退出或关闭 App 后需要重新登录。"
+                            body = when {
+                                cloud.savedCloudAccount != null ->
+                                    "教务与教学云账号密码均使用 Android 系统密钥库内的 AES-256-GCM 密钥加密保存，教学云访问令牌与刷新令牌也加密保存；可在上方关闭自动登录或清除。"
+                                state.rememberedLogin ->
+                                    "教务账号密码已用 Android 系统密钥库内的 AES-256-GCM 密钥加密保存，教学云访问令牌与刷新令牌也加密保存。开启「教学云自动登录」后，完成一次登录会加密保存教学云账号密码。"
+                                else ->
+                                    "本次登录未保存教务密码；开启「教学云自动登录」后完成一次登录会加密保存教学云账号密码，退出或清除全部数据时一并移除。"
                             },
                         )
                         ThinDivider()
@@ -433,7 +512,7 @@ fun ProfileScreen(
                         ThinDivider()
                         ProfileActionRow(
                             title = "退出登录",
-                            subtitle = "同时退出教学云并清除加密保存的登录状态与今日缓存",
+                            subtitle = "同时退出教学云并清除加密保存的教务与教学云账号密码、登录状态与今日缓存",
                             actionLabel = "退出",
                             actionColor = CoralDeep,
                             onClick = { dialog = ProfileDialog.LOGOUT },
@@ -521,7 +600,7 @@ fun ProfileScreen(
             },
             text = {
                 Text(
-                    text = "将清除加密保存的账号密码、教学云登录状态和今日缓存；收藏的教室会保留。",
+                    text = "将清除加密保存的教务账号密码、教学云账号密码与登录状态和今日缓存；收藏的教室会保留。",
                     color = InkSoft,
                     fontSize = 13.sp,
                     lineHeight = 20.sp,
@@ -558,7 +637,7 @@ fun ProfileScreen(
             },
             text = {
                 Text(
-                    text = "将移除登录信息、教学云登录状态、收藏、校区偏好和本地缓存，操作不可撤销。",
+                    text = "将移除登录信息、教学云账号密码与登录状态、收藏、校区偏好和本地缓存，操作不可撤销。",
                     color = InkSoft,
                     fontSize = 13.sp,
                     lineHeight = 20.sp,

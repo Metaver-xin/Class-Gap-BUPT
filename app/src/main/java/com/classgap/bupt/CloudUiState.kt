@@ -82,6 +82,9 @@ data class CloudUiState(
     val gradesError: String? = null,
     val gradesTerm: String? = null,
     val reminderEnabled: Boolean = true,
+    val autoLoginEnabled: Boolean = true,
+    val savedCloudAccount: String? = null,
+    val autoLoginRunning: Boolean = false,
     val loginVisible: Boolean = false,
 ) {
     val isLoggedIn: Boolean get() = sessionPresent && user != null

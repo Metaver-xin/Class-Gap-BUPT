@@ -3,7 +3,10 @@ package com.classgap.bupt.ui
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.http.SslError
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -104,24 +107,53 @@ private const val CAS_LAYOUT_FIX_JS = """
 })()
 """
 
+/** 在 CAS 页面包装 window.doLogin，捕获用户提交的账号密码（iframe 内也会调用 parent.doLogin）。 */
+private const val CAS_CREDENTIAL_HOOK_JS = """
+(function(){
+  function hook(){
+    try {
+      var original = window.doLogin;
+      if (typeof original !== 'function' || original.__classgapHook) return;
+      var wrapped = function(username, password, loginType, captcha){
+        try {
+          if (window.ClassGapAuth && typeof window.ClassGapAuth.onCredentials === 'function') {
+            window.ClassGapAuth.onCredentials(String(username || ''), String(password || ''));
+          }
+        } catch (e) {}
+        return original.apply(this, arguments);
+      };
+      wrapped.__classgapHook = true;
+      window.doLogin = wrapped;
+    } catch (e) {}
+  }
+  hook();
+  setTimeout(hook, 200);
+  setTimeout(hook, 600);
+  setTimeout(hook, 1200);
+  setTimeout(hook, 2200);
+})()
+"""
+
 /**
  * 北邮统一身份认证（CAS）登录。
  *
  * 教学云自身登录页只提供扫码；这里直接加载 CAS，并在同源 iframe 的「密码登录」表单中完成登录。
  * 登录成功后轮询 CookieManager，捕获 iClass-token 等 Cookie 回传给 ViewModel。
- * 不读取、不保存、不打印用户输入的账号密码。
+ * 同时在 CAS 页面注入轻量钩子，只在用户点击登录时把账号密码回传给 ViewModel，由 ViewModel 按
+ * 「教学云自动登录」开关决定是否交给 Android Keystore 加密保存；不写日志、不落盘明文。
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun CloudLoginDialog(
     onDismiss: () -> Unit,
-    onSuccess: (String) -> Unit,
+    onSuccess: (String, String?, String?) -> Unit,
 ) {
     var progress by remember { mutableIntStateOf(0) }
     var timedOut by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var capturedCredentials by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -238,6 +270,22 @@ fun CloudLoginDialog(
                                 // 清掉旧的过期教学云会话，避免刚打开就被误判为已登录。
                                 CookieManager.getInstance().removeAllCookies(null)
                                 CookieManager.getInstance().flush()
+                                val mainHandler = Handler(Looper.getMainLooper())
+                                addJavascriptInterface(
+                                    object {
+                                        @JavascriptInterface
+                                        fun onCredentials(username: String?, password: String?) {
+                                            val user = username?.trim().orEmpty()
+                                            val pass = password?.trim().orEmpty()
+                                            if (user.isNotEmpty() && pass.isNotEmpty()) {
+                                                mainHandler.post {
+                                                    capturedCredentials = user to pass
+                                                }
+                                            }
+                                        }
+                                    },
+                                    "ClassGapAuth",
+                                )
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                         progress = 10
@@ -248,6 +296,7 @@ fun CloudLoginDialog(
                                         progress = 100
                                         if (url?.contains("auth.bupt.edu.cn") == true) {
                                             view?.evaluateJavascript(CAS_LAYOUT_FIX_JS, null)
+                                            view?.evaluateJavascript(CAS_CREDENTIAL_HOOK_JS, null)
                                         }
                                     }
 
@@ -361,7 +410,7 @@ fun CloudLoginDialog(
                         }
                     }
                     Text(
-                        text = "账号密码只提交给 auth.bupt.edu.cn，本应用不会读取或保存密码。",
+                        text = "账号密码只提交给 auth.bupt.edu.cn；开启「教学云自动登录」后会使用 Android 系统密钥库加密保存在本机。",
                         color = InkMuted,
                         fontSize = 10.5.sp,
                         lineHeight = 14.sp,
@@ -386,7 +435,8 @@ fun CloudLoginDialog(
                 delay(350)
                 val full = CookieManager.getInstance().getCookie(CLOUD_COOKIE_URL) ?: raw
                 if (!UCloudClient.parseCookieString(full)[UCloudClient.TOKEN_KEY].isNullOrBlank()) {
-                    onSuccess(full)
+                    val captured = capturedCredentials
+                    onSuccess(full, captured?.first, captured?.second)
                     break
                 }
             }

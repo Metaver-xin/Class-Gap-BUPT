@@ -16,15 +16,25 @@ class CloudAuthException(message: String) : Exception(message)
 /**
  * 北邮教学云（ucloud.bupt.edu.cn / apiucloud.bupt.edu.cn）客户端。
  *
- * 会话由 App 内可见 WebView 完成 CAS 统一认证后，从 CookieManager 读取
- * iClass-* Cookie 注入；本类不接触教学云密码，也不保存任何凭据到磁盘明文。
+ * 登录态可通过两种方式获得：App 内可见 WebView 完成 CAS 统一认证后从 CookieManager
+ * 捕获 iClass-* Cookie，或由 UCloudAuthClient 原生登录后写入 access/refresh token。
+ * 本类不保存任何凭据到磁盘明文；token 临近过期或请求鉴权失败时，会通过 authRefresher
+ * 自动续期（refresh_token 或加密保存的账号密码）并重试当前请求一次。
  */
 class UCloudClient(
-    private val cookies: Map<String, String>,
+    cookies: Map<String, String>,
     private val baseUrl: String = DEFAULT_BASE,
+    private val authRefresher: (() -> Map<String, String>?)? = null,
+    private val onSessionUpdated: ((Map<String, String>) -> Unit)? = null,
 ) {
-    val token: String = cookies[TOKEN_KEY].orEmpty()
-    val identity: String = cookies[IDENTITY_KEY]?.takeIf { it.isNotBlank() } ?: "JS005:undefined"
+    @Volatile
+    private var sessionCookies: Map<String, String> = canonicalizeCookies(cookies)
+
+    @Volatile
+    private var lastRefreshAttemptAt: Long = 0L
+
+    val token: String get() = sessionCookies[TOKEN_KEY].orEmpty()
+    val identity: String get() = sessionCookies[IDENTITY_KEY]?.takeIf { it.isNotBlank() } ?: "JS005:undefined"
     val isValid: Boolean get() = token.isNotBlank()
 
     init {
@@ -308,6 +318,28 @@ class UCloudClient(
         bytes: ByteArray,
     ): String {
         if (bytes.isEmpty()) throw ApiException("附件内容为空：${fileName.ifBlank { "未命名文件" }}")
+        var allowAuthRetry = true
+        while (true) {
+            maybeRefreshBeforeRequest()
+            val usedToken = token
+            try {
+                return uploadAttachmentOnce(userId, fileName, mimeType, bytes)
+            } catch (error: CloudAuthException) {
+                if (allowAuthRetry && tryRefreshSession(force = true, failedToken = usedToken)) {
+                    allowAuthRetry = false
+                    continue
+                }
+                throw error
+            }
+        }
+    }
+
+    private fun uploadAttachmentOnce(
+        userId: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ): String {
         val safeName = fileName.replace("\"", "'").replace("\r", " ").replace("\n", " ").trim()
             .ifBlank { "attachment.bin" }
         val boundary = "----ClassGapBoundary${System.nanoTime()}"
@@ -345,7 +377,7 @@ class UCloudClient(
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code == 401 || code == 403) throw CloudAuthException("教学云登录已过期，请重新登录。")
+            if (code == 401 || code == 403) throw CloudAuthException(AUTH_EXPIRED_MESSAGE)
             if (code !in 200..299) throw ApiException("附件上传失败（HTTP $code），请稍后重试。")
             val root = runCatching { JSONObject(text) }.getOrElse { throw ApiException("附件上传返回格式异常。") }
             ensureBusinessSuccess(root, "附件上传")
@@ -401,7 +433,10 @@ class UCloudClient(
         path: String,
         jsonBody: JSONObject? = null,
         label: String,
+        allowAuthRetry: Boolean = true,
     ): JSONObject {
+        maybeRefreshBeforeRequest()
+        val usedToken = token
         val url = URL(baseUrl + path)
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -425,12 +460,12 @@ class UCloudClient(
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code == 401 || code == 403) {
-                throw CloudAuthException("教学云登录已过期，请重新登录。")
+                throw CloudAuthException(AUTH_EXPIRED_MESSAGE)
             }
             if (code !in 200..299) {
                 val msg = runCatching { JSONObject(text).optString("msg") }.getOrNull().orEmpty()
                 if (msg.contains("token", ignoreCase = true) || msg.contains("登录")) {
-                    throw CloudAuthException("教学云登录已过期，请重新登录。")
+                    throw CloudAuthException(AUTH_EXPIRED_MESSAGE)
                 }
                 throw ApiException(msg.ifBlank { "$label 请求失败（HTTP $code），请稍后重试。" })
             }
@@ -440,6 +475,9 @@ class UCloudClient(
             ensureBusinessSuccess(root, label)
             return root
         } catch (error: CloudAuthException) {
+            if (allowAuthRetry && tryRefreshSession(force = true, failedToken = usedToken)) {
+                return api(method, path, jsonBody, label, allowAuthRetry = false)
+            }
             throw error
         } catch (error: ApiException) {
             throw error
@@ -452,13 +490,56 @@ class UCloudClient(
         }
     }
 
+    private fun maybeRefreshBeforeRequest() {
+        if (authRefresher == null) return
+        val expiresAt = sessionCookies[EXPIRES_KEY]?.toLongOrNull()
+            ?: jwtExpiryMillis(token)
+            ?: return
+        val remaining = expiresAt - System.currentTimeMillis()
+        if (remaining <= REFRESH_AHEAD_MS) {
+            tryRefreshSession(force = false)
+        }
+    }
+
+    /**
+     * 同步刷新会话，避免并发请求重复续期。
+     * @param force true 表示服务端已返回鉴权失败，需要立即尝试续期/重登；
+     * @param failedToken 本次失败请求实际使用的 access_token，用于识别其他线程是否已刷新成功。
+     */
+    @Synchronized
+    private fun tryRefreshSession(force: Boolean, failedToken: String? = null): Boolean {
+        val refresher = authRefresher ?: return false
+        val now = System.currentTimeMillis()
+        if (force && !failedToken.isNullOrBlank() && token != failedToken && token.isNotBlank()) {
+            // 其他并发请求已经更新了 token，直接重试即可。
+            return true
+        }
+        if (!force) {
+            if (now - lastRefreshAttemptAt < REFRESH_COOLDOWN_MS) return false
+            val expiresAt = sessionCookies[EXPIRES_KEY]?.toLongOrNull()
+                ?: jwtExpiryMillis(token)
+            if (expiresAt != null && expiresAt - now > REFRESH_AHEAD_MS) return false
+        }
+        lastRefreshAttemptAt = now
+        val updated = runCatching { refresher() }.getOrNull() ?: return false
+        val normalized = canonicalizeCookies(updated)
+        if (normalized[TOKEN_KEY].isNullOrBlank() || normalized[TOKEN_KEY] == token) return false
+        sessionCookies = normalized
+        onSessionUpdated?.invoke(normalized)
+        return true
+    }
+
     private fun ensureBusinessSuccess(root: JSONObject, label: String) {
         val code = root.optInt("code", 0)
         val success = root.optBoolean("success", false)
         if (code == 200 || (success && (code == 0 || code == 200))) return
         val msg = root.optString("msg").ifBlank { root.optString("message") }
-        if (code == 401 || code == 403 || msg.contains("token", ignoreCase = true) || msg.contains("登录已失效")) {
-            throw CloudAuthException("教学云登录已过期，请重新登录。")
+        if (code == 401 || code == 403 ||
+            msg.contains("token", ignoreCase = true) ||
+            msg.contains("登录已失效") ||
+            msg.contains("登录已过期")
+        ) {
+            throw CloudAuthException(AUTH_EXPIRED_MESSAGE)
         }
         throw ApiException(msg.ifBlank { "$label 获取失败，请稍后重试。" })
     }
@@ -481,10 +562,15 @@ class UCloudClient(
     companion object {
         const val DEFAULT_BASE = "https://apiucloud.bupt.edu.cn"
         const val TOKEN_KEY = "iClass-token"
+        const val REFRESH_KEY = "iClass-refresh_token"
         const val IDENTITY_KEY = "iClass-identity"
+        const val EXPIRES_KEY = "iClass-expires-at"
         const val BASIC_AUTH = "Basic c3dvcmQ6c3dvcmRfc2VjcmV0"
+        const val AUTH_EXPIRED_MESSAGE = "教学云登录已过期，请重新登录。"
+        private const val REFRESH_AHEAD_MS = 2 * 60_000L
+        private const val REFRESH_COOLDOWN_MS = 20_000L
         private const val USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
 
         private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
@@ -522,9 +608,34 @@ class UCloudClient(
             return map
         }
 
+        /** 统一整理教学云会话字段：兼容 v1.4.0 旧 Cookie 与原生 OAuth token。 */
+        fun canonicalizeCookies(raw: Map<String, String>): Map<String, String> {
+            val keep = LinkedHashMap<String, String>()
+            for ((key, value) in raw) {
+                if (key.startsWith("iClass-") && value.isNotBlank()) keep[key] = value
+            }
+            val token = raw[TOKEN_KEY]?.takeIf { it.isNotBlank() }
+                ?: raw["token"]?.takeIf { it.isNotBlank() }
+            val refresh = raw[REFRESH_KEY]?.takeIf { it.isNotBlank() }
+                ?: raw["iClass-refreshToken"]?.takeIf { it.isNotBlank() }
+                ?: raw["refresh_token"]?.takeIf { it.isNotBlank() }
+            val identity = raw[IDENTITY_KEY]?.takeIf { it.isNotBlank() }
+                ?: raw["identity"]?.takeIf { it.isNotBlank() }
+            if (!token.isNullOrBlank()) keep[TOKEN_KEY] = token
+            if (!refresh.isNullOrBlank()) keep[REFRESH_KEY] = refresh
+            if (!identity.isNullOrBlank()) keep[IDENTITY_KEY] = identity
+            val expires = raw[EXPIRES_KEY]?.takeIf { it.isNotBlank() }
+                ?: raw["expires_at"]?.takeIf { it.isNotBlank() }
+                ?: token?.let { jwtExpiryMillis(it)?.toString() }
+            if (!expires.isNullOrBlank()) keep[EXPIRES_KEY] = expires
+            return keep
+        }
+
+        fun refreshTokenOf(cookies: Map<String, String>): String? =
+            canonicalizeCookies(cookies)[REFRESH_KEY]?.takeIf { it.isNotBlank() }
+
         fun serializeCookies(cookies: Map<String, String>): String {
-            val keep = cookies.filterKeys { it.startsWith("iClass-") || it == "token" || it == "refresh_token" }
-            return JSONObject(keep as Map<*, *>).toString()
+            return JSONObject(canonicalizeCookies(cookies) as Map<*, *>).toString()
         }
 
         fun deserializeCookies(raw: String?): Map<String, String> {
@@ -534,9 +645,12 @@ class UCloudClient(
                 val map = LinkedHashMap<String, String>()
                 for (key in obj.keys()) {
                     val value = obj.optString(key)
-                    if (key.startsWith("iClass-") && value.isNotBlank()) map[key] = value
+                    if (value.isBlank()) continue
+                    if (key.startsWith("iClass-") || key == "token" || key == "refresh_token" || key == "identity") {
+                        map[key] = value
+                    }
                 }
-                map
+                canonicalizeCookies(map)
             }.getOrDefault(emptyMap())
         }
     }

@@ -261,7 +261,9 @@ fun ClassGapApp(viewModel: ClassGapViewModel) {
                             onRefresh = viewModel::refreshCloud,
                             onOpenLogin = viewModel::openCloudLogin,
                             onDismissLogin = viewModel::dismissCloudLogin,
-                            onLoginSuccess = viewModel::onCloudLoginCookies,
+                            onLoginSuccess = { raw, username, password ->
+                                viewModel.onCloudLoginCookies(raw, username, password)
+                            },
                             onLogoutCloud = viewModel::logoutCloud,
                             onSelectTab = viewModel::selectCloudTab,
                             onOpenCourse = viewModel::openCloudCourse,
@@ -293,6 +295,8 @@ fun ClassGapApp(viewModel: ClassGapViewModel) {
                             notificationPermissionGranted = notificationPermissionGranted,
                             onToggleReminder = viewModel::toggleAssignmentReminder,
                             onRequestNotificationPermission = requestNotificationPermission,
+                            onToggleCloudAutoLogin = viewModel::toggleCloudAutoLogin,
+                            onClearCloudCredentials = viewModel::clearCloudCredentials,
                             onClearCache = viewModel::clearCache,
                             onLogout = { viewModel.logout(clearAll = false) },
                             onClearAll = { viewModel.logout(clearAll = true) },
