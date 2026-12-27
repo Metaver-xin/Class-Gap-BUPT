@@ -2,18 +2,31 @@
 
 > 在西土城和沙河，把课间留给下一间好教室。
 
-「课隙」是一个可直接安装在 Android 手机上的原生校园助手：使用北邮教务账号登录，查询西土城与沙河校区的空教室，按教室查看完整课表（含非本人课程的具体课名、教师、周次与班级），并接入北邮教学云查看课程、作业、教师课件、提交作业与查询教务最终成绩；个人课表已并入教学云「课表」标签，无需登录教学云也能查看。
+「课隙」是一个可直接安装在 Android 手机上的原生校园助手：使用北邮教务账号登录，查询西土城与沙河校区的空教室，按教室查看完整课表（含非本人课程的具体课名、教师、周次与班级），并接入北邮教学云查看课程、作业、教师课件、提交作业与查询教务最终成绩；个人课表已并入教学云「课表」标签，无需登录教学云也能查看。1.5.0 起还可加密保存教学云账号密码，会话过期自动续期并用保存的账号自动重登。
 
-1.4.0 在 1.3.0 的基础上继续做**交互改版**：**原有电光蓝 × 暖纸白 × 阳光黄主题、头部雷达圈、圆角卡片与空教室/教室课程等基础功能保持不变**；①「个人课表」从底部独立项并入「教学云」，顶部形成「课程 / 作业 / 课表 / 成绩」四个标签，底部导航精简为四项；②底部栏改为纵向图标 + 文字、选中项带圆角药丸底色；③课程详情中的「课程作业」与「教师课件」从上下堆叠改为**两个互斥选项**，点哪个只显示哪个，选项栏固定在标题与课程信息下方，切换时各自从内容顶部开始。
+1.5.0 在 1.4.0 的基础上继续做**教学云登录体验增强**：**原有电光蓝 × 暖纸白 × 阳光黄主题、头部雷达圈、圆角卡片、四项底部栏与空教室/教室课程/教学云/个人课表/作业/课件/成绩等基础功能保持不变**；① 首次在应用内通过北邮统一身份认证登录后，捕获并用 Android 系统密钥库 AES-256-GCM 加密保存教学云账号密码；② 接入教学云 OAuth `refresh_token`，token 剩余不足 2 分钟时请求前主动续期，401/403 或业务 token 失效时自动续期并只重试一次；③ refresh token 也失效时用加密保存的账号密码原生 CAS 自动重登，不再需要每次手动打开 WebView 输入；④「我的」页新增教学云自动登录开关、已保存账号脱敏展示与「清除已保存的账号密码」，退出教学云、关闭开关或密码失效时自动清理。
 
 - **应用名称**：课隙
 - **包名**：`com.classgap.bupt`
-- **版本**：1.4.0（versionCode 5）
+- **版本**：1.5.0（versionCode 6）
 - **系统要求**：Android 8.0 及以上（minSdk 26），targetSdk 35
-- **技术栈**：Kotlin + Jetpack Compose + Material 3 + Android Keystore + Android WebView（仅用于教学云 CAS 登录与课件在线预览）+ 系统 `HttpURLConnection` / `org.json`，无第三方 SDK
-- **可安装包**：`dist/ClassGap-BUPT-v1.4.0.apk`（debug 签名，可直接侧载；已安装 1.2.0 / 1.3.0 的设备可覆盖升级）
+- **技术栈**：Kotlin + Jetpack Compose + Material 3 + Android Keystore + Android WebView（仅用于教学云首次 CAS 登录与课件在线预览）+ 系统 `HttpURLConnection` / `org.json`，无第三方 SDK
+- **可安装包**：`dist/ClassGap-BUPT-v1.5.0.apk`（debug 签名，可直接侧载；已安装 1.2.0 / 1.3.0 / 1.4.0 的设备可覆盖升级）
 
-## 1.4.0 更新：个人课表并入教学云 + 底部栏优化 + 课程详情双选项
+## 1.5.0 更新：教学云账号密码加密保存 + 自动续期与自动重登
+
+| 改动 | 说明 |
+| --- | --- |
+| 加密保存教学云账号密码 | 首次在应用内 WebView 完成北邮统一身份认证时，通过包装 CAS 顶层 `window.doLogin(username, password, type)` 捕获学号与密码；仅在「教学云自动登录」开启时写入独立加密键 `encrypted_cloud_user` / `encrypted_cloud_password`（Android Keystore AES-256-GCM，`v1:<iv>:<ciphertext>`），不落明文、不写日志、不进入缓存 |
+| `refresh_token` 自动续期 | 原生登录/续期接入教学云 OAuth：`access_token` 有效期约 7199 秒并配发 `refresh_token`；会话同时加密保存 `iClass-token`、`iClass-refresh_token`、`iClass-identity`、`iClass-expires-at`；请求前剩余不足 2 分钟主动续期，遇到 401/403 或业务 token 失效时刷新并只重试一次，并发请求共享一次刷新结果 |
+| 原生 CAS 自动重登 | 恢复教学云会话时先尝试 `refresh_token`；若续期失败且自动登录开启并有已保存账号密码，则在后台原生完成「GET 登录页取 `execution` → POST 学号/密码 → 读取 302 `ticket` → `grant_type=third` 换 token」，全程无需 WebView，成功后重新加密保存会话；实测约 0.8 秒完成登录并读到 14 门课程 |
+| 自动登录交互 | 进入「教学云」时若无有效会话但有已保存账号，显示「正在自动登录 · 北邮教学云」与「正在使用已保存账号自动登录教学云…」加载卡片，完成后直接显示课程、作业、课表与成绩；首次登录仍通过应用内 WebView 统一身份认证完成 |
+| 「我的」页设置 | 新增「教学云自动登录」开关（默认开启）、已保存账号脱敏展示（如 `2025 **** 06`）、「清除已保存的账号密码」按钮；保留教学云登录状态、作业未完成提醒、缓存与退出入口 |
+| 凭据生命周期 | 显式点击教学云「退出」、关闭「教学云自动登录」开关、点击「清除已保存的账号密码」都会清除教学云账号密码（退出同时清除会话）；CAS 明确返回 `Invalid credentials.`（HTTP 401）时清除已保存凭据并提示重新登录；切换不同教务账号登录时清除另一账号的教学云凭据；「清除全部本地数据」一并清理 |
+| 兼容与降级 | v1.4.0 保存的加密 Cookie 会话可平滑恢复；缺少 `refresh_token` 的旧会话会自动用已保存凭据（或下一次手动登录）升级为新会话；遇到验证码/风控等需人工验证的页面时自动回退到手动 WebView 登录并给出说明 |
+| 主题与基础功能 | 不改主题色板、头部雷达圈、圆角卡片与四项底部栏；空教室查询、教室课程、教室完整课表、个人课表、教学云课程/作业/课件/提交/提醒、成绩查询全部保持原有交互 |
+
+## 1.4.0 更新（1.5.0 保留）：个人课表并入教学云 + 底部栏优化 + 课程详情双选项
 
 | 改动 | 说明 |
 | --- | --- |
@@ -25,13 +38,13 @@
 | 选项内容与状态 | 选「课程作业」显示全宽作业卡片（状态、截止时间、查看详情），点击进入作业详情、提交与批改查看保持不变；选「教师课件」显示按章节分组的全宽课件卡片与「预览」，课件预览与浏览器打开保持不变；两选项均保留加载中、空状态与失败重试 |
 | 独立滚动与回到顶部 | 两个选项各自维护滚动位置，切换选项时从该选项内容顶部开始；选项栏固定在列表上方，向下滚动课件或作业时仍可随时切换 |
 
-### 1.3.0 已有能力（v1.4.0 保留）
+### 1.3.0 已有能力（v1.5.0 保留）
 
 | 能力 | 说明 |
 | --- | --- |
 | 教室完整课表 | 点开任意教室，显示当天 14 节的**全校真实排课**：课程名、教师、周次、班级；不再只区分「本人 / 他人占用」 |
 | 教学周过滤 | 按教室详情所选日期计算教学周与星期，只展示该周实际开设的课程；无法定位教学周时展示整学期并给出提示 |
-| 教学云登录与课程 | 应用内 WebView 完成北邮统一身份认证（CAS），不截取或保存教学云密码；展示当前学期 14 门课程（教师、学院、课程性质、课程编号），支持搜索 |
+| 教学云登录与课程 | 应用内 WebView 完成北邮统一身份认证（CAS）；v1.5.0 起在自动登录开启时可加密保存教学云账号密码并自动续期/重登；展示当前学期 14 门课程（教师、学院、课程性质、课程编号），支持搜索 |
 | 课程作业与提交 | 作业列表与状态（待提交 / 已提交 / 已批改 / 已驳回）、截止时间；详情展示要求、满分、开始时间、班级、教师附件、我的提交与成绩评语；可提交时在 App 内填写文字 + 附件正式提交 |
 | 教师课件与预览 | 按教学章节分组展示 PPT / PDF / DOCX 等课件与大小；支持应用内在线预览与浏览器打开 / 下载 |
 | 作业未完成提醒 | 教学云页与「我的」页均可设置提醒开关；刷新到待完成作业时发送系统通知，点击通知直达教学云 |
@@ -42,27 +55,41 @@
 
 - 主题色板保持 `电光蓝 #165DFF / 深蓝 #0B3BC4 / 暖纸白 #F5F2EA / 阳光黄 #FFC83D / 珊瑚 #FF6B4A / 薄荷绿 #16A36A`，头部雷达圈、蓝底白板标识、圆角卡片与选中项蓝色药丸语言未变。
 - 空教室主页、教室课程页、教室详情 BottomSheet、个人课表网格与课程详情交互未改动；仅将个人课表挂载到教学云「课表」标签并为底部栏换用新的四项纵向布局。
-- 缓存、刷新、自动重登、后台预取、Keystore 加密记住账号与密码、退出与清数据二次确认、1.1.0 起的秒级空教室查询链路全部保留。
+- 缓存、刷新、自动重登、后台预取、Keystore 加密记住账号与密码、退出与清数据二次确认、1.1.0 起的秒级空教室查询链路全部保留；1.5.0 只增强教学云登录、续期与凭据管理，不改动上述界面与业务功能。
 
 ## 立即安装
 
 ### 方法一：手机直接安装
 
-把 `dist/ClassGap-BUPT-v1.4.0.apk` 传到安卓手机，点击文件并允许「安装未知来源应用」即可。已安装 1.2.0 / 1.3.0 的设备可直接覆盖安装（versionCode 5）。
+把 `dist/ClassGap-BUPT-v1.5.0.apk` 传到安卓手机，点击文件并允许「安装未知来源应用」即可。已安装 1.2.0 / 1.3.0 / 1.4.0 的设备可直接覆盖安装（versionCode 6）。
 
 ### 方法二：ADB 安装
 
 ```powershell
-adb install -r dist\ClassGap-BUPT-v1.4.0.apk
+adb install -r dist\ClassGap-BUPT-v1.5.0.apk
 ```
 
-首次打开进入登录页，使用学号与密码登录移动教务即可使用空教室、教室课程，以及教学云内的个人课表。进入「教学云」的「课程 / 作业 / 成绩」标签后按页面提示在应用内 WebView 完成北邮统一身份认证（CAS），登录后即可查看课程、作业、课件、提交作业与查询成绩。
+首次打开进入登录页，使用学号与密码登录移动教务即可使用空教室、教室课程，以及教学云内的个人课表。进入「教学云」的「课程 / 作业 / 成绩」标签后按页面提示在应用内 WebView 完成一次北邮统一身份认证（CAS）；「教学云自动登录」开启时（默认开启），登录成功后应用会加密保存教学云账号密码，之后进入教学云会自动续期或自动重登，无需反复手动输入。可在「我的 → 教学云与提醒」随时关闭自动登录或清除已保存的凭据。
 
 ## 界面预览
 
-截图为 Android 15（Pixel 6 模拟器，1080×2400）上的实际运行画面，使用测试账号登录后截取；页面中的学号已脱敏（`2025 **** 06`），统一身份认证登录页截图为空白表单，不包含密码。
+截图为 Android 15（Pixel 6 模拟器，1080×2400）上的实际运行画面，使用测试账号登录后截取；页面中的学号已脱敏（`2025 **** 06`），统一身份认证登录页截图为空白表单，不包含账号或密码；文档、源码与 APK 不包含任何明文凭据。
 
-### 1.4.0 改版页面实拍
+### 1.5.0 新增页面实拍
+
+| 首次统一身份认证登录（WebView，空白表单） | 登录后加密保存凭据，教学云自动登录加载中 |
+| --- | --- |
+| ![v1.5.0 CAS 登录](docs/screenshots/v15-cas-login.png) | ![v1.5.0 自动登录加载](docs/screenshots/v15-autologin-loading.png) |
+
+| 无 Cookie 时自动重登成功并加载 14 门课程 | 「我的」页自动登录开关、已保存账号与清除入口 |
+| --- | --- |
+| ![v1.5.0 自动重登完成](docs/screenshots/v15-cloud-loaded.png) | ![v1.5.0 自动登录设置](docs/screenshots/v15-profile-autologin.png) |
+
+| 清除已保存的教学云账号密码后的「我的」页 |
+| --- |
+| ![v1.5.0 已清除凭据](docs/screenshots/v15-profile-cleared.png) |
+
+### 1.4.0 改版页面实拍（1.5.0 保留）
 
 | 新版四项底部栏（首页） | 教学云 · 四个顶部标签（课程 / 作业 / 课表 / 成绩） |
 | --- | --- |
@@ -80,7 +107,7 @@ adb install -r dist\ClassGap-BUPT-v1.4.0.apk
 | --- | --- |
 | ![课程详情空状态](docs/screenshots/v14-course-detail-empty.png) | ![课件预览](docs/screenshots/v14-courseware-preview.png) |
 
-### 1.3.0 已有页面（1.4.0 保留）
+### 1.3.0 已有页面（1.5.0 保留）
 
 > 下面截图拍摄于 v1.3.0，其中底部五项导航（含独立「个人课表」）为旧版布局；v1.4.0 已调整为四项，个人课表并入教学云「课表」标签，页面内的功能与卡片风格保持不变。
 
@@ -141,7 +168,7 @@ adb install -r dist\ClassGap-BUPT-v1.4.0.apk
 - **更快的数据链路**：使用官方前端同款快速空闲教室接口并 14 节并发，实测 1 秒级返回；参考站及公开实现通常调用较慢的 `todayClassrooms`。
 - **教室完整课表**：1.3.0 起不再停留在「有课 / 空闲」，而是把每间教室当天的真实课程（课名、教师、周次、班级）展示出来，并可按教学周过滤。
 - **教学云闭环**：课程、作业、教师课件预览、未完成提醒与 App 内提交作业连成完整闭环，并补充教务最终成绩查询。
-- **隐私默认收紧**：无广告、无统计、无第三方服务器；仅在勾选「记住账号和密码」时使用 Android Keystore 内的 AES-256-GCM 密钥加密保存凭据；教学云只保存加密后的会话 Cookie，不保存教学云密码。
+- **隐私默认收紧**：无广告、无统计、无第三方服务器；仅在勾选「记住账号和密码」时使用 Android Keystore 内的 AES-256-GCM 密钥加密保存教务凭据；教学云在「自动登录」开启且用户首次在应用内完成统一身份认证后，使用同一 Keystore 加密保存账号密码、会话 Cookie 与 refresh token（不落明文、不写日志），可随时在「我的」或教学云退出清除。
 
 ## 功能清单
 
@@ -176,8 +203,11 @@ adb install -r dist\ClassGap-BUPT-v1.4.0.apk
   - 首次进入自动拉取节次模式 `kbjcmsid`、教学周列表与当前周课表；默认展示当前周；切走再切回保留已选周
   - 周切换卡片（‹ ›、回到本周、1–22 周横向 chip）、课表摘要、7 天表头（今天高亮）与 14 节 × 7 天课块网格；同一课程连续节次合并为跨格色块（沿用 `TimetableScreen` 嵌入模式）
   - 本周课程列表；点击课块或列表项打开课程详情；课程详情内「查看该教室当天安排」跳到教室课程页并自动打开对应教室
-- **教学云（1.3.0 新增，1.4.0 改版）**
-  - 登录：应用内 WebView 打开北邮统一身份认证 CAS 页面；登录成功后自动回到教学云；WebView 仅加载 `auth.bupt.edu.cn` / `ucloud.bupt.edu.cn` 等官方地址；会话过期时清除教学云会话并要求重新登录
+- **教学云（1.3.0 新增，1.4.0 改版，1.5.0 增强登录）**
+  - 首次登录：应用内 WebView 打开北邮统一身份认证 CAS 页面；登录成功后自动回到教学云；WebView 仅加载 `auth.bupt.edu.cn` / `ucloud.bupt.edu.cn` 等官方地址
+  - 凭据加密保存（1.5.0）：开启「教学云自动登录」（默认开启）时，首次 CAS 登录成功即捕获并加密保存教学云学号与密码；「我的 → 教学云与提醒」显示已保存账号（脱敏）、自动登录开关与「清除已保存的账号密码」按钮
+  - 自动续期与自动重登（1.5.0）：会话保存 `iClass-token`、`iClass-refresh_token`、`iClass-identity`、`iClass-expires-at`；请求前 2 分钟内到期主动用 refresh token 续期，401/403 或业务 token 失效时刷新并只重试一次；refresh 失败且自动登录开启时用保存的账号密码原生 CAS 自动重登，进入教学云显示「正在使用已保存账号自动登录教学云…」；遇到验证码/风控回退手动 WebView
+  - 清除规则（1.5.0）：显式退出教学云同时清除会话与已保存账号密码；关闭自动登录或点「清除已保存的账号密码」立即清除教学云凭据；CAS 拒绝已保存密码时清除凭据并提示重登；切换不同教务账号会清除其他账号的教学云保存凭据
   - 顶部用户卡片：姓名、学院与专业、当前学期、课程门数；右上角刷新（10 分钟内缓存，可手动刷新）
   - 顶部四标签（1.4.0）：课程 / 作业（带待办数字角标）/ 课表 / 成绩；教学云未登录时仍显示标签栏，课表可直接使用，其余标签展示登录提示与功能说明
   - 课程中心：课程卡片（课程名、教师、学院、课程性质）、搜索、待办角标（如「2 项待办」）
@@ -197,13 +227,14 @@ adb install -r dist\ClassGap-BUPT-v1.4.0.apk
   - 「清除本地缓存」同时清理空教室、教室课程、课表与教学云内存/磁盘缓存；退出登录或登录失效同样重置
 - **个人页**
   - 脱敏展示已登录学号、连接状态、当前校区收藏数与今日空教室总数
-  - 「教学云与提醒」卡片：作业未完成提醒开关、北邮教学云账号登录状态（脱敏）
+  - 「教学云与提醒」卡片：作业未完成提醒开关、北邮教学云账号登录状态（脱敏）、教学云自动登录开关（默认开启）、已保存账号脱敏显示与「清除已保存的账号密码」按钮
   - 数据来源与隐私说明；清除本地缓存、退出登录（二次确认）、清除全部本地数据（二次确认）
 - **错误处理**
   - 已有缓存时刷新失败：保留缓存并显示提示条
   - 无缓存且失败：展示错误卡片与重试按钮；后台预取失败静默忽略
   - 课表某周加载失败：保留当前周并提示可重试
   - 教学云接口失败：保留已加载内容并提示；登录过期回到教学云登录弹窗；课件预览失败提供重试与浏览器打开
+  - 教学云自动登录失败（1.5.0）：CAS 明确拒绝已保存密码时清除保存凭据并回退到 WebView 手动登录；遇到验证码/风控等需人工验证的页面时提示在 WebView 中完成验证，不清除已保存账号
 
 ## 查询速度
 
@@ -240,6 +271,15 @@ adb install -r dist\ClassGap-BUPT-v1.4.0.apk
 | 成绩查询 | 新进程首次进入「成绩」tab 实测约 **2.7 秒**完成（含 uiautomator 轮询开销），之后命中内存缓存；可随时点「刷新」重新拉取 |
 | 课件预览 | 点击「预览」后先请求 `preview-url`，再在 WebView 中加载；PPT 实测约 5 秒内渲染出幻灯片；失败时显示重试/浏览器打开，不会卡死在空白页 |
 
+### 1.5.0 教学云登录耗时（2026-12-28 实测）
+
+| 场景 | 实测 |
+| --- | --- |
+| 原生 CAS 登录与续期 | 真实接口集成用例（原生 CAS 登录 → 401 自动续期并重新读取 14 门课程 → 主动续期）最近一次 JUnit 记录耗时 **0.753 s**；此前单步测得原生 CAS 登录约 0.8 s |
+| 401 自动续期 | 用失效 access token 触发 401 后刷新并仅重试一次，刷新调用计数为 1，课程接口恢复成功 |
+| 请求前主动续期 | 将 `expires-at` 置为过期后，首个请求前自动 refresh，刷新调用计数为 1 |
+| 模拟器自动重登 | 删除教学云 Cookie、仅保留加密账号密码后冷启动并进入教学云：先显示自动登录加载卡片，数秒内恢复登录并加载 14 门课程、待办角标 2 |
+
 ## 数据来源说明（必读）
 
 本应用只访问北邮官方域名，按功能分别使用三套官方入口，均为 HTTPS：
@@ -274,7 +314,13 @@ adb install -r dist\ClassGap-BUPT-v1.4.0.apk
 
 ### 3. 北邮教学云（课程 / 作业 / 课件 / 提交 / 提醒）
 
-- **登录**：在应用内 WebView 加载 `https://auth.bupt.edu.cn/authserver/login?service=https://ucloud.bupt.edu.cn`（移动端会呈现 `loginIframe` 的 `/authserver/cas/login-mobile.html`）；用户自行输入学号密码完成登录，应用不读取表单内容；登录成功后从 WebView Cookie 中提取 `iClass-token`、`iClass-identity` 等会话字段，加密保存到本机；教学云密码不保存。
+- **首次登录（应用内 WebView）**：加载 `https://auth.bupt.edu.cn/authserver/login?service=https://ucloud.bupt.edu.cn`（移动端会呈现 `loginIframe` 的 `/authserver/cas/login-mobile.html`）；登录成功后从 WebView Cookie 提取 `iClass-token`、`iClass-identity` 等会话字段；同时通过包装 CAS 顶层 `window.doLogin(username, password, type)` 捕获学号与密码，仅在「教学云自动登录」开启时加密保存到本机。
+- **原生 CAS 自动重登（1.5.0）**：`refresh_token` 续期失败且自动登录开启时，在后台原生完成以下流程，不打开 WebView：
+  1. `GET https://auth.bupt.edu.cn/authserver/login?service=https://ucloud.bupt.edu.cn`，保存响应 Cookie 并解析隐藏字段 `execution`；
+  2. 向同一登录 URL 发送 `POST application/x-www-form-urlencoded`：`username / password / type=username_password / execution / _eventId=submit / submit=LOGIN`；成功返回 302，`Location` 携带 `ticket=ST-...`；密码错误返回 HTTP 401，页面 `#errorDiv` 内含 `Invalid credentials.`；遇到验证码/风控则回退手动 WebView 登录；
+  3. `POST https://apiucloud.bupt.edu.cn/ykt-basics/oauth/token`，Header `Authorization: Basic cG9ydGFsOnBvcnRhbF9zZWNyZXQ=`、`Tenant-Id: 000000`，表单 `ticket=<ST>&grant_type=third`，返回顶层 JSON：`access_token`、`refresh_token`、`expires_in≈7199`、`currentRole`、`managementDept`、`belongDept`、`user_id`、`account`、`real_name` 等；
+  4. 续期调用同一 token 接口，表单 `grant_type=refresh_token&refresh_token=<rt>`；会话字段规范化为 `iClass-token`、`iClass-refresh_token`、`iClass-identity`（`currentRole:managementDept`，缺省 `JS005:undefined`）、`iClass-expires-at`（毫秒时间戳，旧会话缺失时从 JWT `exp` 推导），重新用 Keystore 加密保存。
+  5. 请求前剩余不足 2 分钟主动续期；接口返回 401/403 或业务 token 失效时同步刷新并只重试一次；多个并发请求共用同一次刷新，避免重复刷新导致 refresh token 失效。
 - **请求头**：`Authorization: Basic <教学云公开前端常量>`、`Tenant-Id: 000000`、`Blade-Auth: <iClass-token>`、`identity: <iClass-identity>`。
   - **不发送 `Cookie` 请求头**：实测 Android 端将 URL 解码后的 `iClass-user-info` / `iClass-real-name`（含中文）写入 `Cookie` 请求头会导致教学云网关返回 HTTP 500；只保留 `Blade-Auth` / `identity` 后接口恢复正常。
 - **接口清单**：
@@ -309,9 +355,12 @@ adb install -r dist\ClassGap-BUPT-v1.4.0.apk
 - **凭据保存**
   - 未勾选「记住账号和密码」：账号只在内存中用于本次登录，退出或关闭应用后不保留密码；登录成功后清空内存中的表单密码。
   - 勾选「记住账号和密码」：在 Android Keystore 中生成不可导出的 AES-256-GCM 密钥（别名 `classgap_credentials_aes_key`），加密后以 `v1:<iv>:<ciphertext>` 写入应用私有 SharedPreferences（`classgap_secure_auth`）；没有明文密码落盘。
-  - 登录接口返回的 `token` **只保存在内存**，不写入 SharedPreferences 或缓存文件。
-  - 教学云会话 Cookie（`iClass-token` 等）单独使用 Keystore 密钥加密保存，可随时在「教学云」中退出清除；**不保存教学云密码**，统一身份认证在 WebView 内由用户自行输入完成。
-  - 退出登录、登录失效、密码错误时都会清除已保存的加密凭据。
+  - 教务登录接口返回的 `token` **只保存在内存**，不写入 SharedPreferences 或缓存文件；教学云 token 按下条单独加密保存。
+  - 教学云账号密码（1.5.0）：使用同一 Keystore 密钥以独立键 `encrypted_cloud_user` / `encrypted_cloud_password` 加密保存；仅在「教学云自动登录」开启（默认开启）且用户在应用内完成一次统一身份认证后写入；只提交给 `auth.bupt.edu.cn` 的统一身份认证接口用于自动重登，不用于其他域名，不写日志、不进入缓存与系统备份；模拟器实测 SharedPreferences 中检索账号与密码明文命中数为 0。
+  - 教学云会话（1.5.0）：`iClass-token`、`iClass-refresh_token`、`iClass-identity`、`iClass-expires-at` 加密保存在 `encrypted_cloud_cookies`；请求前 2 分钟内到期主动续期，401/403 或业务 token 失效时自动刷新并只重试一次。
+  - 教学云凭据清除：在「教学云」显式退出时同时清除会话与已保存账号密码；在「我的」关闭「教学云自动登录」或点击「清除已保存的账号密码」立即清除教学云凭据；CAS 明确返回密码错误时清除已保存凭据并提示重新登录；切换不同教务账号登录时清除另一账号的教学云保存凭据；「清除全部本地数据」一并清理所有加密键。
+  - 教务凭据清除：退出登录、登录失效、教务密码错误时清除已保存的教务加密凭据。
+  - 教务账号密码与教学云账号密码使用独立存储键；教学云密码不会被发送到 `jwglweixin.bupt.edu.cn` 或 `jwgl.bupt.edu.cn`。
 - **本地数据**
   - 收藏、上次校区、当日空教室缓存、提醒开关保存在应用私有 SharedPreferences（`classgap_local`）；缓存只有楼栋、教室号、容量与空闲节次。
   - 个人课表、教室完整课表、课程/作业/课件/成绩仅保存在本次进程内存（教学云会话除外），退出登录、清除缓存或跨天 ticker 会重置。
@@ -346,9 +395,10 @@ adb install -r dist\ClassGap-BUPT-v1.4.0.apk
 │     │  │  │  ├─ JwglWebClient.kt           # 网页版教务客户端（登录、教室完整课表、最终成绩）
 │     │  │  │  ├─ RoomTimetableParser.kt     # 整栋课表 HTML 解析、教师/周次/班级拆分、楼栋映射与筛选
 │     │  │  │  ├─ UCloudModels.kt            # 教学云模型、作业状态规则、预览地址转换
-│     │  │  │  ├─ UCloudClient.kt            # 教学云 API 客户端（课程/作业/资源/上传/提交/预览）
+│     │  │  │  ├─ UCloudAuthClient.kt         # 教学云原生 CAS 登录、ticket 换 token、refresh 续期与 HTML 解析
+│     │  │  │  ├─ UCloudClient.kt            # 教学云 API 客户端（课程/作业/资源/上传/提交/预览，自动续期/刷新重试）
 │     │  │  │  ├─ AssignmentNotifier.kt      # 作业未完成提醒通知渠道与通知发送
-│     │  │  │  └─ Storage.kt                 # Keystore 加密凭据/云会话 + 本地缓存/收藏/提醒偏好
+│     │  │  │  └─ Storage.kt                 # Keystore 加密教务/教学云凭据与会话 + 本地缓存/收藏/提醒偏好
 │     │  │  └─ ui/
 │     │  │     ├─ Theme.kt                   # 电光蓝 × 暖纸白 × 阳光黄
 │     │  │     ├─ Components.kt              # BrandMark / HeaderRadar / 四项纵向底部栏（教学云角标）
@@ -357,11 +407,11 @@ adb install -r dist\ClassGap-BUPT-v1.4.0.apk
 │     │  │     ├─ RoomCoursesScreen.kt       # 教室课程页、日期条、教室 14 节课程详情（含完整课表）
 │     │  │     ├─ TimetableScreen.kt         # 个人课表网格、周切换、课程详情（支持 embedded 嵌入教学云）
 │     │  │     ├─ CloudScreen.kt             # 教学云主页：课程 / 作业与提醒 / 嵌入课表 / 成绩
-│     │  │     ├─ CloudLoginDialog.kt        # 教学云 CAS WebView 登录弹窗
+│     │  │     ├─ CloudLoginDialog.kt        # 教学云 CAS WebView 登录弹窗（捕获登录态与加密保存凭据）
 │     │  │     ├─ CloudCourseDetailScreen.kt # 课程详情：课程作业 / 教师课件 二选一选项
 │     │  │     ├─ CloudAssignmentDetailScreen.kt # 作业详情、批改结果、提交表单与附件
 │     │  │     ├─ CloudPreviewDialog.kt      # 课件/附件预览弹窗（WebView + 失败兜底）
-│     │  │     └─ ProfileScreen.kt           # 个人页、教学云与提醒、隐私说明、清数据与确认弹窗
+│     │  │     └─ ProfileScreen.kt           # 个人页、教学云自动登录开关/已保存账号/清除凭据、提醒、隐私说明、清数据与确认弹窗
 │     │  └─ res/                             # 字符串、颜色、主题、自适应图标、通知小图标
 │     └─ test/
 │        ├─ java/com/classgap/bupt/
@@ -372,16 +422,19 @@ adb install -r dist\ClassGap-BUPT-v1.4.0.apk
 │        │  ├─ JwglWebClientTest.kt          # 网页版教务登录参数/课表表单/成绩表单构造
 │        │  ├─ RoomTimetableParserTest.kt    # 整栋课表解析、教师拆分保护、周次过滤、楼栋映射
 │        │  ├─ UCloudModelsTest.kt           # 作业可提交规则、预览 URL 转换、HTML 文本清洗
+│        │  ├─ UCloudAuthClientTest.kt       # CAS execution/ticket/错误/Set-Cookie/会话规范化/JWT 过期解析（8 项）
+│        │  ├─ UCloudClientSessionTest.kt    # 401 自动刷新重试、到期前主动刷新、并发去重、刷新失败（4 项）
+│        │  ├─ UCloudCloudAuthIntegrationTest.kt # 可选真实教学云原生登录+续期+课程列表（环境变量）
 │        │  └─ BuptApiIntegrationTest.kt     # 可选真实接口快速链路 + 课表切周测试（环境变量）
 │        └─ resources/fixtures/              # 新接口 14 节响应、官方对照响应（均已脱敏）
 ├─ docs/
 │  ├─ 测试与验收记录.md
 │  └─ screenshots/                           # 模拟器实拍截图
 ├─ dist/
-│  ├─ ClassGap-BUPT-v1.4.0.apk               # 当前可安装 APK（1.4.0 / versionCode 5）
-│  ├─ ClassGap-BUPT-v1.4.0-source.zip        # 源码、文档与 APK 打包
-│  ├─ ClassGap-BUPT-v1.3.0.apk               # 上一版本，保留备查
-│  ├─ ClassGap-BUPT-v1.3.0-source.zip
+│  ├─ ClassGap-BUPT-v1.5.0.apk               # 当前可安装 APK（1.5.0 / versionCode 6）
+│  ├─ ClassGap-BUPT-v1.5.0-source.zip        # 源码、文档与 APK 打包
+│  ├─ ClassGap-BUPT-v1.4.0.apk               # 上一版本，保留备查
+│  ├─ ClassGap-BUPT-v1.4.0-source.zip
 │  ├─ ClassGap-BUPT-v1.2.0.apk
 │  └─ ClassGap-BUPT-v1.2.0-source.zip
 ├─ gradle/wrapper/
@@ -420,7 +473,7 @@ $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 
 ### 签名说明
 
-`dist/ClassGap-BUPT-v1.4.0.apk` 使用 Android 默认 debug 证书签名（APK Signature Scheme v2），可直接安装到个人手机，适合作为自用 / 验收包。若要上架应用商店或长期分发，请自行生成 release 签名并配置 `signingConfigs`，不要把 keystore 和密码提交到仓库。`app/build.gradle.kts` 已包含 release 构建的 R8 混淆配置，但未内置生产密钥。
+`dist/ClassGap-BUPT-v1.5.0.apk` 使用 Android 默认 debug 证书签名（APK Signature Scheme v2），可直接安装到个人手机，适合作为自用 / 验收包。若要上架应用商店或长期分发，请自行生成 release 签名并配置 `signingConfigs`，不要把 keystore 和密码提交到仓库。`app/build.gradle.kts` 已包含 release 构建的 R8 混淆配置，但未内置生产密钥。
 
 ## 测试
 
@@ -431,13 +484,15 @@ $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 .\gradlew.bat --no-daemon --console=plain testDebugUnitTest
 
 # 连同真实接口冒烟测试一起运行（PowerShell 示例，凭据只通过环境变量传入）
-$env:BUPT_TEST_USER = '你的学号'
-$env:BUPT_TEST_PASS = '你的密码'
+$env:BUPT_TEST_USER = '你的教务学号'
+$env:BUPT_TEST_PASS = '你的教务密码'
+$env:BUPT_CLOUD_TEST_USER = '你的教学云学号'
+$env:BUPT_CLOUD_TEST_PASS = '你的教学云密码'
 .\gradlew.bat --no-daemon --console=plain testDebugUnitTest
-Remove-Item Env:BUPT_TEST_PASS
+Remove-Item Env:BUPT_TEST_PASS, Env:BUPT_CLOUD_TEST_PASS
 ```
 
-1.4.0 交付前验证结果（测试集与 1.3.0 相同）：共 **47 项**，**45 项通过、0 failed、2 项跳过**（`BuptApiIntegrationTest` 2 项需环境变量，离线自动跳过）：
+1.5.0 交付前验证结果：共 **60 项**，**57 项通过、0 failed、0 errors、3 项跳过**（`BuptApiIntegrationTest` 2 项与 `UCloudCloudAuthIntegrationTest` 1 项需环境变量，离线自动跳过）：
 
 | 测试类 | 数量 | 结果 |
 | --- | --- | --- |
@@ -448,7 +503,16 @@ Remove-Item Env:BUPT_TEST_PASS
 | `JwglWebClientTest` | 3 | 通过 |
 | `RoomTimetableParserTest` | 6 | 通过 |
 | `UCloudModelsTest` | 3 | 通过 |
+| `UCloudAuthClientTest` | 8 | 通过 |
+| `UCloudClientSessionTest` | 4 | 通过 |
 | `BuptApiIntegrationTest` | 2 | 跳过（需真实接口环境变量） |
+| `UCloudCloudAuthIntegrationTest` | 1 | 跳过（需教学云环境变量；联网验收时通过，耗时 0.753 s） |
+
+1.5.0 真实教学云集成用例实测（2026-12-28，凭据仅通过环境变量传入，不写入文件、日志或报告）：
+
+- `UCloudCloudAuthIntegrationTest` 1 项通过（0 failed / 0 errors / 0 skipped），JUnit 记录耗时 **0.753 s**。
+- 覆盖链路：原生 CAS 登录成功（`access_token`、`refresh_token`、`identity` 非空）→ 故意使用失效 access token 触发 401 → 自动调用 `refresh_token` 续期并只重试一次 → `fetchUser` 成功且会话被持久化回调 → 读取当前学期课程列表共 **14 门** → 将 `expires-at` 置为过期后首个请求前主动续期成功。
+- 单元测试 `UCloudClientSessionTest` 另用本地 HTTP 测试服务验证：401 刷新重试一次、到期前主动刷新、4 路并发请求只触发 1 次刷新、刷新失败抛出 `CloudAuthException` 交回调用方处理。
 
 1.2.0 真实接口用例实测（2026-12-26，不含凭据/token）：
 
@@ -462,27 +526,27 @@ Remove-Item Env:BUPT_TEST_PASS
 
 详细记录见 [`docs/测试与验收记录.md`](docs/测试与验收记录.md)。
 
-### 模拟器实机验证（最终 v1.4.0 build 覆盖安装后）
+### 模拟器实机验证（最终 v1.5.0 build 覆盖安装后）
 
-在 Android 15（API 35，Pixel 6，x86_64，1080×2400，WHPX 加速）模拟器 `classgap_pixel` 上完成；逐项截图见 `docs/screenshots/v14-*.png`，完整步骤与结果见 [`docs/测试与验收记录.md`](docs/测试与验收记录.md)：
+在 Android 15（API 35，Pixel 6，x86_64，1080×2400，WHPX 加速）模拟器 `classgap_pixel` 上完成；逐项截图见 `docs/screenshots/v15-*.png`，完整步骤与结果见 [`docs/测试与验收记录.md`](docs/测试与验收记录.md)：
 
-1. 新版底部栏：覆盖安装并冷启动后，首页显示四项等宽导航「空教室 / 教室课程 / 教学云 / 我的」，纵向图标 + 标签，选中项为浅蓝药丸；教学云带待办数字角标。`v14-home-bottom-bar.png`
-2. 教学云顶部标签：登录后顶部为「课程 / 作业 2 / 课表 / 成绩」四项；默认「课程」显示 2026 秋季 14 门课程、待完成 2 项。`v14-cloud-tabs.png`
-3. 个人课表并入教学云：点「课表」直接显示第 17 周（12 门课 · 28 节）课表网格与周切换条；切到其他底部 tab 再回教学云仍停在课表标签；未登录教学云时课表标签依旧可用（`CloudTab.TIMETABLE` 分支不依赖会话）。`v14-timetable-embedded.png`
-4. 教室课程联动：教室详情底部「查看个人课表 ›」跳到「教学云 → 课表」，触发课表加载。
-5. 课程详情双选项（`大学物理B（下）· 李志曈`）：默认选中「课程作业」（10 项），只显示全宽作业列表；点「教师课件」（共 41 个文件）后只显示按章节分组的课件，作业区不再同时出现；选项栏固定在顶部，滚动课件后仍可见。`v14-course-detail-assignments.png`、`v14-course-detail-courseware.png`
-6. 滚动位置与返回：在「教师课件」向下滚动后切回「课程作业」，作业列表从顶部开始显示；进入「作业10」详情再按返回，回到课程详情且仍保持「课程作业」选项；课件预览（电场强度通量 高斯定理.ppt）关闭后仍保持「教师课件」选项与顶部位置；再次返回回到教学云课程列表。`v14-courseware-preview.png`
-7. 空数据课程：`大学物理B（下）· 王鲁橹` 的选项副标题显示「暂无作业 / 共 0 个文件」，选「课程作业」显示空状态卡片，选「教师课件」显示未上传课件提示。`v14-course-detail-empty.png`
-8. 成绩标签：点「成绩」正常加载教务最终成绩（加权绩点 3.57、加权平均分 87.1、37 门、69.3 学分，修读学期筛选正常），未再出现异常跳转课程详情或返回退出桌面。`v14-grades.png`
-9. `logcat -b crash`：`com.classgap.bupt` 相关 `FATAL EXCEPTION` 命中 0 条（日志中唯一一条 `FATAL EXCEPTION: UiAutomation` 属于模拟器系统 UiAutomation 进程，不是本应用）。
+1. 覆盖升级与基础回归：在已安装 v1.4.0 的模拟器上 `adb install -r` 安装 v1.5.0（`dumpsys package` 确认 `versionCode=6`、`versionName=1.5.0`）；原教务会话与偏好保留，冷启动自动恢复教务登录，空教室首页、四项底部栏正常；教学云 4 个顶部标签与课程/作业/课表/成绩入口未改动。
+2. 首次统一身份认证：旧 v1.4.0 教学云 Cookie 会话过期且尚无保存凭据时显示「教学云登录已过期，请重新登录。」；点「前往统一身份认证登录」打开应用内 CAS WebView 空白表单（学工号、密码、账号登录按钮），WebView 登录页截图不包含输入内容。`v15-cas-login.png`
+3. 登录成功与凭据加密保存：在 WebView 输入测试教学云学号密码并点击「账号登录」，登录成功自动回到教学云并加载 2026 秋季 14 门课程、待完成作业 2 项，顶部显示提醒通知；`shared_prefs/classgap_secure_auth.xml` 新增 `encrypted_cloud_user`、`encrypted_cloud_password`、`encrypted_cloud_cookies` 三个 `v1:<iv>:<ciphertext>` 加密键，检索账号与密码明文命中数均为 0，`cloud_auto_login` 默认为开启。`v15-cloud-loaded.png`
+4. 设置页展示：切到「我的」显示版本 `v1.5.0`、「教学云自动登录」开关开启、已保存账号脱敏显示为 `2025 **** 06`、副标题「已开启 · 已加密保存 2025 **** 06，过期自动续期或重登」以及「清除已保存的账号密码」按钮。`v15-profile-autologin.png`
+5. 无 Cookie 自动重登：`am force-stop` 后仅从加密 prefs 移除 `encrypted_cloud_cookies`，保留 `encrypted_cloud_user` / `encrypted_cloud_password`（模拟会话彻底失效）；重新冷启动并进入「教学云」，页头先显示「正在自动登录 · 北邮教学云 / 使用本机加密保存的账号恢复登录…」与「正在使用已保存账号自动登录教学云…」加载卡片，数秒内无需 WebView、无需输入即恢复登录并加载 14 门课程与待办角标 2；prefs 中 `encrypted_cloud_cookies` 被重新写入。`v15-autologin-loading.png`
+6. 清除已保存账号密码：在「我的」点击「清除已保存的账号密码」，出现提示「已清除保存的教学云账号密码」；`encrypted_cloud_user` 与 `encrypted_cloud_password` 已移除，`encrypted_user` / `encrypted_password` 教务凭据保留，开关说明恢复为「已开启；完成一次统一身份认证登录后自动加密保存账号密码」。`v15-profile-cleared.png`
+7. 退出教学云：恢复已登录的加密会话后进入「教学云」点击「退出」，出现提示「已退出教学云，并清除保存的账号密码」，教学云页面回到未登录登录卡片；`encrypted_cloud_cookies`、`encrypted_cloud_user`、`encrypted_cloud_password` 全部移除，教务凭据保留。
+8. 自动登录开关：在「我的」点击「教学云自动登录」开关可切换为关闭，SharedPreferences 写入 `cloud_auto_login=false`；再次点击恢复开启并写入 `true`。
+9. 稳定性：`adb logcat -b crash -d` 无 `com.classgap.bupt` 相关 `FATAL EXCEPTION` 记录；v1.4.0 已验收的空教室、教室课程、个人课表、课程作业/课件二选一、作业提交与成绩查询代码路径未改动（v1.4.0 截图与记录保留）。
 
 ### APK 校验
 
-- 文件：`dist/ClassGap-BUPT-v1.4.0.apk`
-- 大小：9,520,588 字节（约 9.08 MiB）
-- SHA-256：`E755322E433F9C3F19E35EFC5D29A6683F435BDD41BC86E07872BFFBE2BB0EFF`
-- `aapt2 dump badging`：`package: name='com.classgap.bupt' versionCode='5' versionName='1.4.0'`，`minSdkVersion:'26'`，`targetSdkVersion:'35'`，应用名「课隙」
-- 权限：`android.permission.INTERNET`、`android.permission.POST_NOTIFICATIONS`（以及 AndroidX 自动合并的 `com.classgap.bupt.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`）
+- 文件：`dist/ClassGap-BUPT-v1.5.0.apk`
+- 大小：9,553,356 字节（约 9.11 MiB）
+- SHA-256：`0303B397CE5093487406BFDF5F0C007A431E9BF08FC66575C286838B71CA86A5`
+- `aapt2 dump badging`：`package: name='com.classgap.bupt' versionCode='6' versionName='1.5.0'`，`minSdkVersion:'26'`，`targetSdkVersion:'35'`，应用名「课隙」
+- 权限：`android.permission.INTERNET`、`android.permission.POST_NOTIFICATIONS`（以及 AndroidX 自动合并的 `com.classgap.bupt.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`；与 v1.4.0 一致，无新增）
 - `apksigner verify`：通过，APK Signature Scheme v2，证书 `CN=Android Debug`（证书 SHA-256 `7b09c17d4304ffcd412edc8ef252f6ab63b359f32fdce5b6805dccb6d0b903be`）
 
 ## 已知限制与免责声明
@@ -491,7 +555,8 @@ Remove-Item Env:BUPT_TEST_PASS
 - **教室完整课表范围**：已适配西土城 教2 / 教3 / 教4 / 主楼（未来学习大楼）、沙河 教学实验综合楼 N/S、智慧教学楼；沙河「综合教学楼 N/S」暂未确认对应楼栋 id，打开详情时会提示暂不支持，仍可查看空闲/有课占用。临时调课、借用、封楼等以现场与教务系统为准。
 - **教室课表解析**：课程名与教师的拆分基于网页版教务的课程块文本规则，极少数不含常见分隔符或格式特殊的课程块可能把教师并入课名或拆错；教师拆分已覆盖绝大多数样本（教三 89.7%、教综 94.2%、智慧楼 88.4%）。
 - **作业未完成提醒的范围**：提醒在应用打开并刷新教学云数据时检查待完成作业并发送系统通知（同一待办签名 6 小时内不重复）；应用被完全杀死时没有后台定时轮询或服务器推送，需要打开应用或刷新教学云后才会触发。
-- **教学云会话有效期**：目前依赖 WebView 登录得到的 `iClass-token`；未实现 refresh token 自动续期，会话过期时会清除教学云会话并要求重新登录。重新登录只需在应用内 WebView 完成统一身份认证。
+- **教学云会话与自动登录（1.5.0）**：会话通过 `refresh_token` 自动续期；若 refresh 也失效，在「教学云自动登录」开启且已保存账号密码时用原生 CAS 自动重登；若服务端改密、触发验证码/风控或网络异常，则自动回退到应用内 WebView 手动认证。首次升级到 1.5.0 后，旧会话没有保存的教学云密码，需在应用内手动完成一次统一身份认证后才会开始保存并自动重登；关闭自动登录、退出教学云或清除凭据后，过期需手动 WebView 登录。
+- **教学云密码保存范围**：教学云账号密码使用 Android Keystore AES-256-GCM 加密保存在本机应用私有存储，仅提交给 `auth.bupt.edu.cn` 用于自动重登，不参与系统云备份；如手机已 root 或系统密钥库被攻破不在防护范围内。使用公共设备时建议关闭自动登录，离开前点击「清除已保存的账号密码」或退出教学云。
 - **课件预览格式差异**：PPT / PPTX 课件与图片附件在应用内 WebView 实测可正常渲染；`新教材5.3习题更新最新版.docx` 在模拟器上教学云在线转换服务返回 0 页，预览页显示空白（查看器工具条 `1 / 0`），此时可点右上角「浏览器打开」或底部「下载 / 打开」用系统浏览器查看。预览失败/空白不是应用崩溃，不会影响其他功能。
 - **课程详情选项切换范围**：1.4.0 中「课程作业」与「教师课件」一次只显示一个，点击另一个选项才切换；每个选项仅保存当前打开课程期间的滚动状态，退出课程详情再进入时默认回到「课程作业」并从顶部开始。课件加载状态与作业数据沿用 10 分钟课程缓存。
 - **作业提交**：提交会真实改变教学云作业状态；验收时只验证了表单、附件选择与按钮可用，没有对真实账号点击最终提交。提交接口若返回业务错误，应用会保留已填内容并提示原因；大文件上传受校园网速度影响。
